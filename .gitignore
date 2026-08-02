@@ -1,0 +1,37 @@
+# === Build Artifacts ===
+*.o
+*.elf
+*.bin
+*.hbo
+kernel/kernel.elf
+kernel/kernel.bin
+kernel/kernel.hbo
+boot/*.bin
+boot/*.o
+boot/BOOTX64.EFI
+tools/mkpayload
+tools/mkpe32
+sdk/test/*.o
+sdk/test/*.elf
+sdk/test/*.bin
+
+# === Disk Images ===
+*.img
+esp_partition.img
+
+# === Editor/OS ===
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# === Build Directory ===
+build/
+
+# === Misc ===
+*.bak
+*.pyc
+__pycache__/

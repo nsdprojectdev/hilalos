@@ -1,0 +1,68 @@
+# HilalOS
+
+HilalOS is a modern, low-resource, modular operating system for **x86_64**,
+built from scratch with its own kernel, bootloader, shell, file system and
+(in progress) GUI.
+
+> Core principle: **"Only the code that is needed runs."**
+
+## Features (implemented)
+
+- **UEFI boot** — custom BOOTX64.EFI loader (no GRUB/EDK2), HBO payload format,
+  GOP framebuffer, BIT (Boot Information Table) handoff
+- **Kernel core** — IDT, PIC, PIT 100 Hz, preemptive multitasking scheduler,
+  syscalls (int 0x80), panic with register/stack dump
+- **Memory manager** — bitmap PMM (EFI memory map), slab heap (8-2048 B),
+  4-level paging (identity 0-4 GB, 2 MB pages)
+- **Filesystem** — ROMFS (built-in) + VFS + FAT32 over ATA PIO **and** AHCI
+  (MBR ESP 0xEF and 0x0B/0x0C partitions, GPT ESP GUID)
+- **Drivers** — PS/2 keyboard/mouse, USB (UHCI), SATA (AHCI), NVMe,
+  Intel 82574L NIC (e1000e, init/enumeration)
+- **CLI** — `hilal>` prompt: help, clear, echo, version, cpu, ram, memmap,
+  hilalinfo, ps, exec, send/recv, ls, cat, shutdown, reboot, ...
+- **Services** — service framework with demo/worker tasks
+
+## Variants
+
+| Variant | Build | Drivers | RAM target |
+|---------|-------|---------|------------|
+| Desktop | `make -f Makefile.desktop` (default) | full (7) | < 256 MB GUI |
+| Embedded | `make -f Makefile.minimal` | ATA PIO + keyboard | < 32 MB CLI |
+
+Embedded lives in its own repository: [hilalos-embedded](https://github.com/nsdprojectdev/hilalos-embedded)
+
+## Build
+
+Requirements: gcc (x86_64 cross or native), nasm, mtools, mkfs.fat, python3.
+
+```sh
+# 1. Build the native tool first (NEVER reuse the binary from another machine)
+cc tools/mkpayload.c -o tools/mkpayload
+
+# 2. Build the kernel
+make -C kernel -f Makefile.desktop
+
+# 3. Create the bootable FAT32 image (64 MB, UEFI ESP)
+tools/mkimg.sh hilalos.img
+```
+
+## Test in QEMU (OVMF)
+
+```sh
+qemu-system-x86_64 -machine q35 -m 256M -accel tcg \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+  -drive if=pflash,format=raw,file=OVMF_VARS_4M.fd \
+  -drive file=hilalos.img,format=raw \
+  -vga none -display none -serial file:boot.txt
+```
+
+Expected: 7 drivers `[ok]`, `Disk: device found`, `FAT32: 3 files`,
+`VFS: ready (6 romfs + 3 disk)`, then the `hilal>` prompt.
+
+## Documentation
+
+- `PLAN.md` — master plan and development status
+- `docs/boot_architecture.md` — boot flow, HBO/BIT/HME specs
+- `docs/bug_fixes.md` — bug fix log
+- `docs/lessons_learned.md` — lessons learned (LL-0001 ... LL-0014)
+- `docs/CHANGELOG.md` — changelog

@@ -1,0 +1,12 @@
+HilalOS Kernel Components
+=========================
+entry.c     - Kernel entry and initialization
+cli.c       - Serial command-line interface
+pmm.c       - Physical memory manager (bitmap)
+paging.c    - 4GB identity page tables
+idt.c       - Interrupt descriptor table
+isr.c       - Exception and IRQ handlers
+pic.c       - 8259 PIC and PIT initialization
+kmalloc.c   - Slab kernel heap allocator
+task.c      - Process model and IPC
+romfs.c     - Built-in read-only filesystem
