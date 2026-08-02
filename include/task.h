@@ -1,0 +1,36 @@
+#ifndef TASK_H
+#define TASK_H
+
+#include "hilalos.h"
+
+#define TASK_DEAD     0
+#define TASK_RUNNABLE 1
+
+typedef struct task {
+    u64 rsp;
+    u64 pid;
+    u64 stack_addr;
+    int state;
+    struct task *next;
+    void *msg_head;
+    void *msg_tail;
+} task_t;
+
+extern task_t *current;
+void task_sched(void);
+void task_init(void);
+void task_go(void (*entry)(void));
+task_t *task_create(void (*entry)(void));
+void task_yield(void);
+void task_exit_cleanup(void);
+void task_preempt(void);
+void task_reap(void);
+u64 task_get_pid(void);
+task_t *task_find(u64 pid);
+int task_send(u64 pid, u64 a, u64 b, u64 c, u64 d);
+int task_recv(u64 *from, u64 *a, u64 *b, u64 *c, u64 *d);
+u64 task_msg_count(u64 pid);
+typedef void (*task_cb_t)(u64 pid, int state, void *ctx);
+void task_foreach(task_cb_t cb, void *ctx);
+
+#endif

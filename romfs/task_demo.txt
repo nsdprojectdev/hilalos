@@ -1,0 +1,13 @@
+HilalOS Task Model
+===================
+
+Tasks run cooperatively — each task must call yield()
+to allow other tasks to run.
+
+PID 1: CLI (main thread)
+PID 2: demo task (increments counter)
+PID 3+: worker tasks spawned via exec command
+
+IPC: tasks communicate via message queues.
+send <pid> <a> <b> <c> <d> sends a message.
+recv receives a message for the current task.

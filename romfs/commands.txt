@@ -1,0 +1,24 @@
+Available commands in HilalOS:
+
+help       - Show this help
+clear      - Clear terminal
+version    - Show version
+uname      - System information
+echo       - Print text
+cpu        - CPU information
+ram        - Memory information
+tick       - Timer ticks
+free       - Free memory
+ps         - List running tasks
+exec       - Spawn a worker task
+counter    - Show task counters
+send       - Send IPC message
+recv       - Receive IPC message
+msgq       - Check message queues
+ls         - List files
+cat        - Display file
+reboot     - Reboot system
+hilalinfo  - System information
+bitinfo    - Boot Information Table dump
+memmap     - Memory map dump
+kernel     - Kernel information

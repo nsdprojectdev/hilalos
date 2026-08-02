@@ -1,0 +1,6 @@
+HilalOS v0.1 — Turkish Dawn
+=============================
+x86_64 UEFI microkernel
+Boot: HBO (HilalOS Boot)
+Kernel: Self-contained binary
+Memory: 249 MB free (256 MB total)

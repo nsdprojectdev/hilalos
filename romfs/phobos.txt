@@ -1,0 +1,8 @@
+HilalOS v0.1 "Phobos"
+======================
+
+Named after Phobos, the larger moon of Mars.
+"Phobos" means "fear" in ancient Greek.
+
+This is the first release of HilalOS,
+demonstrating the core kernel infrastructure.

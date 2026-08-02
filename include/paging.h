@@ -1,0 +1,15 @@
+#ifndef PAGING_H
+#define PAGING_H
+
+#include "hilalos.h"
+
+#define PAGE_P  (1ULL << 0)
+#define PAGE_RW (1ULL << 1)
+#define PAGE_US (1ULL << 2)
+#define PAGE_PS (1ULL << 7)
+
+void paging_init(void);
+int paging_map_user_page(u64 virt, u64 phys);
+void paging_unmap_page(u64 virt);
+
+#endif
