@@ -105,19 +105,26 @@ static int uhci_port_reset(uhci_t *u, int port, int *ls) {
         net_telem("R5");
         return 0;
     }
+    ser_puts("[usb] prst io="); ser_dec((u64)u->io_base);
+    ser_puts(" ps0="); ser_hex(ps); ser_putc('\n');
     net_telem("R0");
     outw(io, 0x020A);                          /* RD signal, clear CSC/PEDC (no real reset: SMM-safe) */
+    ps = inw(io);
+    ser_puts("[usb] RD on ps="); ser_hex(ps); ser_putc('\n');
     uhci_wait_ms(u, 50);
     outw(io, 0x000A);                          /* clear CSC/PEDC */
     uhci_wait_ms(u, 50);
+    ps = inw(io);
+    ser_puts("[usb] RD off ps="); ser_hex(ps); ser_putc('\n');
     net_telem("R1");
     int w = 100;
     while (w-- > 0) {
         ps = inw(io);
+        if ((w % 25) == 0) { ser_puts("[usb] poll ps="); ser_hex(ps); ser_putc('\n'); }
         if (ps & 4) break;                     /* PED set by HC (FS) */
         uhci_wait_ms(u, 2);
     }
-    if (!(ps & 4) && (ps & 0x100)) {           /* low-speed: SW enables */
+    if (!(ps & 4)) {                           /* SW-enable (LS proven; try FS too) */
         outw(io, (u16)((ps & ~0x020Au) | 4));
         uhci_wait_ms(u, 5);
         ps = inw(io);
