@@ -44,7 +44,7 @@ static int g_have_tco;
 static int g_reset_armed;
 static int g_autopet = 1;
 extern volatile u64 tick;
-#define FRZ_LBA 640u
+#define FRZ_LBA 262144u /* clear of FAT32 partition (640..131072) */
 static u16 g_b_sts1, g_b_sts2, g_b_tco2;
 static u8 g_b_cf9;
 static u16 g_b_tmr;
@@ -144,7 +144,7 @@ int wd_fullrst_set(int on) {
 
 int wd_cf9(void) { return inb(0xCF9); }
 
-/* Persistent freeze log on LBA640: survives reboot/power cycle. */
+/* Persistent freeze log on FRZ_LBA: survives reboot/power cycle. */
 static void frz_flush(void) {
     if (!g_frz_ready) {
         u8 old[512];

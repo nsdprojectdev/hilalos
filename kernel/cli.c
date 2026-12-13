@@ -1,4 +1,5 @@
 #include "cli.h"
+#include "part.h"
 #include "vgatext.h"
 static void cmd_pci(int argc, char **argv);
 #include "font.h"
@@ -170,6 +171,7 @@ static void cmd_ls(int argc, char **argv);
 static void cmd_cat(int argc, char **argv);
 static void cmd_netboot(int argc, char **argv);
 static void cmd_watchdog(int argc, char **argv);
+static void cmd_hfs(int argc, char **argv);
 static void cmd_frzlog(int argc, char **argv);
 static void cmd_chain(int argc, char **argv);
 static void cmd_atadiag(int argc, char **argv);
@@ -183,6 +185,8 @@ static void cmd_cfg(int argc, char **argv);
 static void cmd_bccount(int argc, char **argv);
 static void cmd_installboot(int argc, char **argv);
 static void cmd_hddkernel(int argc, char **argv);
+static void cmd_partinfo(int argc, char **argv);
+static void cmd_rawwrite(int argc, char **argv);
 static void cmd_hda(int argc, char **argv);
 static void cmd_hdaverb(int argc, char **argv);
 static void cmd_hdaconn(int argc, char **argv);
@@ -237,6 +241,7 @@ static const struct {
     {"cat","Cat",                    cmd_cat},
     {"netboot","Netboot",        cmd_netboot},
     {"watchdog","Watchdog",        cmd_watchdog},
+    {"hfs","HFS fs",        cmd_hfs},
     {"frzlog","FrzLog",        cmd_frzlog},
     {"chain","chain",              cmd_chain},
     {"atadiag","ATA",            cmd_atadiag},
@@ -250,6 +255,8 @@ static const struct {
     {"bccount","cnt",             cmd_bccount},
     {"installboot","MBR",         cmd_installboot},
     {"hddkernel","HDD",   cmd_hddkernel},
+    {"partinfo","Partitions", cmd_partinfo},
+    {"rawwrite","Raw disk write", cmd_rawwrite},
     {"hda","HDA",         cmd_hda},
     {"hdaverb","verb",                 cmd_hdaverb},
     {"hdaconn","conns",           cmd_hdaconn},
@@ -1446,7 +1453,7 @@ static void cmd_frzlog(int argc, char **argv) {
     extern int ata_read_sectors(u32 lba, u32 count, u8 *buf);
     (void)argc; (void)argv;
     u8 sec[512];
-    if (ata_read_sectors(640u, 1, sec) != 0) { ser_puts("frzlog: ata read fail\n"); return; }
+    if (ata_read_sectors(262144u, 1, sec) != 0) { ser_puts("frzlog: ata read fail\n"); return; }
     if (sec[0] != 'F' || sec[1] != 'R' || sec[2] != 'Z' || sec[3] != 'L') {
         ser_puts("frzlog: no log yet\n"); return;
     }
@@ -1480,6 +1487,22 @@ static void cmd_frzlog(int argc, char **argv) {
     ser_puts(" gcs="); ser_hex(bgcs);
     ser_puts(" boot_tmr="); ser_hex(btmr);
     ser_puts("]\n");
+}
+
+static void cmd_hfs(int argc, char **argv) {
+    extern int hfs_mount(u32 base_lba);
+    extern int hfs_info(void);
+    extern int hfs_ls_root(void);
+    if (hfs_mount(1048576u) != 0) { ser_puts("hfs: no HFS superblock at LBA1048576\n"); return; }
+    if (argc > 1 && argv[1][0] == 'l') {
+        if (hfs_ls_root() < 0) ser_puts("hfs: ls failed\n");
+        return;
+    }
+    if (argc > 1 && argv[1][0] == 'i') {
+        hfs_info();
+        return;
+    }
+    ser_puts("usage: hfs info|ls\n");
 }
 
 static void cmd_watchdog(int argc, char **argv) {
@@ -1840,6 +1863,75 @@ static u32 cli_ip(const char *s) {
     }
     if (dig && ai == 3) { a[3] = cur; return (a[0] << 24) | (a[1] << 16) | (a[2] << 8) | a[3]; }
     return 0;
+}
+
+static void cmd_partinfo(int argc, char **argv) {
+    (void)argc; (void)argv;
+    extern int part_init(void);
+    if (g_partitions.count == 0) part_init();
+    ser_puts("partitions: ");
+    ser_dec(g_partitions.count);
+    ser_putc('\n');
+    for (u32 i = 0; i < g_partitions.count; i++) {
+        part_entry_t *e = &g_partitions.entries[i];
+        if (!e->valid) continue;
+        ser_puts(" [");
+        ser_dec(i);
+        ser_puts("] type=");
+        ser_hex(e->type);
+        ser_puts(" lba=");
+        ser_dec(e->lba_start);
+        ser_puts(" count=");
+        ser_dec(e->lba_count);
+        ser_puts(" end=");
+        ser_dec((u64)e->lba_start + e->lba_count);
+        ser_putc('\n');
+    }
+}
+
+static void cmd_rawwrite(int argc, char **argv) {
+    extern int tftp_get(u32 server_ip, const char *filename, u8 *buf, u32 buf_size);
+    extern int ata_write_sectors(u32 lba, u32 count, const u8 *buf);
+    extern u64 pmm_alloc_n(u64 n);
+    extern void pmm_free_n(u64 phys, u64 n);
+    extern u32 cli_ip(const char *s);
+    if (argc < 4) { ser_puts("usage: rawwrite <lba>=1024 <server_ip> <file>\n"); return; }
+    u32 lba = 0;
+    {
+        const char *q = argv[1];
+        while (*q >= '0' && *q <= '9') { lba = lba * 10u + (u32)(*q - '0'); q++; }
+    }
+    if (lba < 1024u) { ser_puts("rawwrite: lba must be >= 1024 (protected boot area)\n"); return; }
+    u32 sip = cli_ip(argv[2]);
+    if (!sip) sip = 0x0A000201u;
+    const u32 maxsz = 8u * 1024u * 1024u;
+    u64 npg = (maxsz + 4095) / 4096;
+    u64 phys = pmm_alloc_n(npg);
+    if (!phys) { ser_puts("rawwrite: no memory\n"); return; }
+    u8 *stage = (u8 *)(unsigned long long)phys;
+    int sz = tftp_get(sip, argv[3], stage, maxsz);
+    if (sz <= 0) { ser_puts("rawwrite: tftp failed\n"); pmm_free_n(phys, npg); return; }
+    u32 nsec = ((u32)sz + 511u) / 512u;
+    ser_puts("rawwrite: writing ");
+    ser_dec(sz);
+    ser_puts(" bytes to LBA ");
+    ser_dec(lba);
+    ser_puts("...\n");
+    for (u32 i = 0; i < nsec; i++) {
+        u8 sec[512];
+        u32 base = i * 512u;
+        for (u32 j = 0; j < 512u; j++) {
+            u32 f = base + j;
+            sec[j] = (f < (u32)sz) ? stage[f] : 0;
+        }
+        if (ata_write_sectors(lba + i, 1, sec) != 0) {
+            ser_puts("rawwrite: ata write fail\n");
+            pmm_free_n(phys, npg);
+            return;
+        }
+    }
+    ser_puts("rawwrite: ok\n");
+    pmm_free_n(phys, npg);
 }
 
 static void cmd_hddkernel(int argc, char **argv) {

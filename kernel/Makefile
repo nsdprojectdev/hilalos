@@ -19,7 +19,7 @@ OBJS = \
 	driver.o security.o resource.o service.o \
 	user_test.o \
 	ata.o ahci.o keyboard.o mouse.o usb.o ehci.o nvme.o nic.o hda.o \
-	fat32.o romfs.o vfs.o part.o gui.o trace.o watchdog.o \
+	fat32.o romfs.o vfs.o part.o gui.o trace.o watchdog.o hfs.o \
 	ethernet.o arp.o ip.o icmp.o udp.o tftp.o tcp.o stack.o remote.o \
 	bootmenu.o hbo_stub.o snap.o fbcon.o \
 	install.o stage1_blob.o stage2_blob.o
