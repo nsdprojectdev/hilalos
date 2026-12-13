@@ -2,6 +2,10 @@
 #include "ata.h"
 #include "io.h"
 
+static int write_block(u64 blk, const u8 *src);
+static int jwrite(u64 blk, const u8 *src);
+static int journal_replay(void);
+
 /* HFS v1 read-only driver (MVP): mount superblock, read inodes,
  * list root directory via linear dirents. Write support later. */
 
@@ -32,6 +36,17 @@ int hfs_mount(u32 base_lba) {
     if (g_sb.inode_size != HFS_INODE_SIZE) return -1;
     if (g_sb.root_inode < 2) return -1;
     g_mounted = 1;
+    if (journal_replay() != 0) return -1;
+    /* refresh superblock (replay may have replaced it), bump mount_count */
+    if (read_block(1, g_blk_a) != 0) return -1;
+    hfs_copy(&g_sb, g_blk_a, sizeof(g_sb));
+    if (g_sb.magic != HFS_MAGIC) return -1;
+    g_sb.mount_count++;
+    if (sizeof(g_sb) <= HFS_BLOCK_SIZE) {
+        /* write back through journal (g_blk_a currently holds sb block) */
+        hfs_copy(g_blk_a, &g_sb, sizeof(g_sb));
+        if (jwrite(1, g_blk_a) != 0) return -1;
+    }
     return 0;
 }
 
@@ -131,8 +146,59 @@ int hfs_ls_root(void) {
 
 /* ---- write support (HFS-3): bitmap RMW helpers + create/cat ---- */
 
+static u32 hfs_crc32c(const u8 *d, u32 n) {
+    u32 crc = 0xFFFFFFFFu;
+    for (u32 i = 0; i < n; i++) {
+        crc ^= d[i];
+        for (int b = 0; b < 8; b++)
+            crc = (crc >> 1) ^ (0x82F63B78u & (0u - (crc & 1u)));
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
 static u8 g_sb_blk[HFS_BLOCK_SIZE];
 static u8 g_work[HFS_BLOCK_SIZE];
+static u32 g_jseq;
+static u8 g_jhdr[HFS_BLOCK_SIZE];
+
+struct jhdr { u32 magic; u32 seq; u64 target; u32 state; };
+#define JRN_MAGIC 0x314E524Au /* "JRN1" */
+
+/* Journaled block write: data slot -> commit header -> target -> invalidate.
+ * Recovery at mount replays committed records. */
+static int jwrite(u64 blk, const u8 *src) {
+    if (!g_mounted || !(g_sb.features & HFS_FEAT_JOURNAL) || g_sb.journal_blocks < 2)
+        return write_block(blk, src);
+    u32 slots = (u32)(g_sb.journal_blocks / 2);
+    u32 seq = ++g_jseq;
+    u64 hdr_blk = g_sb.journal_start + (u64)((seq - 1) % slots) * 2;
+    if (write_block(hdr_blk + 1, src) != 0) return -1;
+    for (u32 i = 0; i < sizeof(g_jhdr); i++) g_jhdr[i] = 0;
+    struct jhdr *h = (struct jhdr *)g_jhdr;
+    h->magic = JRN_MAGIC; h->seq = seq; h->target = blk; h->state = 1;
+    if (write_block(hdr_blk, g_jhdr) != 0) return -1;
+    if (write_block(blk, src) != 0) return -1;
+    h->state = 0;
+    return write_block(hdr_blk, g_jhdr);
+}
+
+static int journal_replay(void) {
+    if (!(g_sb.features & HFS_FEAT_JOURNAL) || g_sb.journal_blocks < 2) return 0;
+    u32 slots = (u32)(g_sb.journal_blocks / 2);
+    for (u32 sl = 0; sl < slots; sl++) {
+        u64 hdr_blk = g_sb.journal_start + (u64)sl * 2;
+        if (read_block(hdr_blk, g_jhdr) != 0) return -1;
+        struct jhdr *h = (struct jhdr *)g_jhdr;
+        if (h->magic != JRN_MAGIC) continue;
+        if (h->seq > g_jseq) g_jseq = h->seq;
+        if (h->state != 1) continue;
+        if (read_block(hdr_blk + 1, g_work) != 0) return -1;
+        if (write_block(h->target, g_work) != 0) return -1;
+        h->state = 0;
+        if (write_block(hdr_blk, g_jhdr) != 0) return -1;
+    }
+    return 0;
+}
 
 static int write_block(u64 blk, const u8 *src) {
     return ata_write_sectors((u32)(g_base + blk * HFS_SECTORS_PER_BLOCK),
@@ -148,7 +214,7 @@ static int bm_set(u64 start, u64 bit) {
     u64 blk = start + bit / 32768;
     if (read_block(blk, g_work) != 0) return -1;
     g_work[(bit >> 3) & 4095] |= (u8)(1u << (bit & 7));
-    return write_block(blk, g_work);
+    return jwrite(blk, g_work);
 }
 
 static int write_inode(u64 ino, const hfs_inode_t *in) {
@@ -158,15 +224,15 @@ static int write_inode(u64 ino, const hfs_inode_t *in) {
     if (intra + HFS_INODE_SIZE <= HFS_BLOCK_SIZE) {
         if (read_block(blk, g_blk_a) != 0) return -1;
         hfs_copy(g_blk_a + intra, in, sizeof(*in));
-        return write_block(blk, g_blk_a);
+        return jwrite(blk, g_blk_a);
     }
     u32 first = HFS_BLOCK_SIZE - intra;
     if (read_block(blk, g_blk_a) != 0) return -1;
     if (read_block(blk + 1, g_blk_b) != 0) return -1;
     hfs_copy(g_blk_a + intra, in, first);
     hfs_copy(g_blk_b, (const u8 *)in + first, HFS_INODE_SIZE - first);
-    if (write_block(blk, g_blk_a) != 0) return -1;
-    return write_block(blk + 1, g_blk_b);
+    if (jwrite(blk, g_blk_a) != 0) return -1;
+    return jwrite(blk + 1, g_blk_b);
 }
 
 /* Find root dir slot: loads root dir block into g_ls_blk, returns slot idx or -1. */
@@ -209,7 +275,8 @@ int hfs_mkfile(const char *name, const char *data, u32 len) {
     }
     if (!found) return -5;
     /* alloc contiguous data blocks (first fit) */
-    u64 nblocks = (len + HFS_BLOCK_SIZE - 1) / HFS_BLOCK_SIZE;
+    int crc_on = (g_sb.features & HFS_FEAT_CRC32C) != 0;
+    u64 nblocks = crc_on ? ((len + 4087) / 4088) : ((len + HFS_BLOCK_SIZE - 1) / HFS_BLOCK_SIZE);
     u64 phys = 0;
     if (nblocks > 0) {
         u64 run = 0, run_start = 0;
@@ -228,9 +295,18 @@ int hfs_mkfile(const char *name, const char *data, u32 len) {
     /* write data blocks */
     for (u64 b = 0; b < nblocks; b++) {
         for (u32 i = 0; i < HFS_BLOCK_SIZE; i++) g_work[i] = 0;
-        u64 done = b * HFS_BLOCK_SIZE;
-        u32 chunk = (len - done > HFS_BLOCK_SIZE) ? HFS_BLOCK_SIZE : (u32)(len - done);
-        for (u32 i = 0; i < chunk; i++) g_work[i] = (u8)data[done + i];
+        if (crc_on) {
+            u64 done = b * 4088;
+            u32 chunk = (len - done > 4088) ? 4088 : (u32)(len - done);
+            for (u32 i = 0; i < chunk; i++) g_work[8 + i] = (u8)data[done + i];
+            u32 crc = hfs_crc32c(g_work + 8, chunk);
+            g_work[0] = (u8)crc; g_work[1] = (u8)(crc >> 8); g_work[2] = (u8)(crc >> 16); g_work[3] = (u8)(crc >> 24);
+            g_work[4] = (u8)chunk; g_work[5] = (u8)(chunk >> 8); g_work[6] = (u8)(chunk >> 16); g_work[7] = (u8)(chunk >> 24);
+        } else {
+            u64 done = b * HFS_BLOCK_SIZE;
+            u32 chunk = (len - done > HFS_BLOCK_SIZE) ? HFS_BLOCK_SIZE : (u32)(len - done);
+            for (u32 i = 0; i < chunk; i++) g_work[i] = (u8)data[done + i];
+        }
         if (write_block(phys + b, g_work) != 0) return -1;
     }
     /* inode */
@@ -256,7 +332,7 @@ int hfs_mkfile(const char *name, const char *data, u32 len) {
         de.type = 1;
         for (u32 i = 0; i < nlen; i++) de.name[i] = name[i];
         hfs_copy(g_ls_blk + (u32)slot * HFS_DIRENT_SIZE, &de, sizeof(de));
-        if (write_block(dir_phys, g_ls_blk) != 0) return -1;
+        if (jwrite(dir_phys, g_ls_blk) != 0) return -1;
     }
     /* bitmaps + superblock free counts */
     if (bm_set(g_sb.inode_bitmap_start, ino) != 0) return -1;
@@ -265,7 +341,7 @@ int hfs_mkfile(const char *name, const char *data, u32 len) {
     if (g_sb.free_inodes > 0) g_sb.free_inodes--;
     if (g_sb.free_blocks >= nblocks) g_sb.free_blocks -= nblocks;
     hfs_copy(g_sb_blk, &g_sb, sizeof(g_sb));
-    if (write_block(1, g_sb_blk) != 0) return -1;
+    if (jwrite(1, g_sb_blk) != 0) return -1;
     return 0;
 }
 
@@ -290,14 +366,28 @@ int hfs_cat(const char *name) {
     if (!target) return -2;
     hfs_inode_t in;
     if (read_inode(target, &in) != 0) return -1;
+    int crc_on = (g_sb.features & HFS_FEAT_CRC32C) != 0;
     u64 remaining = in.size;
     for (u32 e = 0; e < in.extent_count && remaining > 0; e++) {
         hfs_extent_t *ex = &in.extents[e];
         for (u64 b = 0; b < ex->length && remaining > 0; b++) {
             if (read_block(ex->physical_block + b, g_blk_a) != 0) return -1;
-            u32 chunk = remaining > HFS_BLOCK_SIZE ? HFS_BLOCK_SIZE : (u32)remaining;
-            for (u32 i = 0; i < chunk; i++) ser_putc((char)g_blk_a[i]);
-            remaining -= chunk;
+            if (crc_on) {
+                u32 want = (u32)g_blk_a[0] | ((u32)g_blk_a[1] << 8) | ((u32)g_blk_a[2] << 16) | ((u32)g_blk_a[3] << 24);
+                u32 dlen = (u32)g_blk_a[4] | ((u32)g_blk_a[5] << 8) | ((u32)g_blk_a[6] << 16) | ((u32)g_blk_a[7] << 24);
+                if (dlen > 4088) dlen = 4088;
+                if (hfs_crc32c(g_blk_a + 8, dlen) != want) {
+                    ser_puts("[hfs] CRC MISMATCH\n");
+                    return -10;
+                }
+                u32 chunk = remaining > dlen ? dlen : (u32)remaining;
+                for (u32 i = 0; i < chunk; i++) ser_putc((char)g_blk_a[8 + i]);
+                remaining -= chunk;
+            } else {
+                u32 chunk = remaining > HFS_BLOCK_SIZE ? HFS_BLOCK_SIZE : (u32)remaining;
+                for (u32 i = 0; i < chunk; i++) ser_putc((char)g_blk_a[i]);
+                remaining -= chunk;
+            }
         }
     }
     ser_putc('\n');

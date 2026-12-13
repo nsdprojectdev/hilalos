@@ -22,6 +22,16 @@ static void die(const char *m) { fprintf(stderr, "mkfs.hfs: %s\n", m); exit(1); 
 
 static void bit_set(uint8_t *bm, uint64_t b) { bm[b >> 3] |= (uint8_t)(1u << (b & 7)); }
 
+static uint32_t crc32c(const uint8_t *d, size_t n) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) {
+        crc ^= d[i];
+        for (int b = 0; b < 8; b++)
+            crc = (crc >> 1) ^ (0x82F63B78u & (uint32_t)-(int32_t)(crc & 1u));
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr, "usage: mkfs_hfs <image> <size_mb> [rootdir]\n");
@@ -90,7 +100,7 @@ int main(int argc, char **argv) {
             if (nentries >= (int)(HFS_BLOCK_SIZE / HFS_DIRENT_SIZE)) die("root dir full");
             if (next_ino >= TOTAL_INODES) die("out of inodes");
             uint64_t fsize = (uint64_t)st.st_size;
-            uint64_t nblocks = (fsize + HFS_BLOCK_SIZE - 1) / HFS_BLOCK_SIZE;
+            uint64_t nblocks = (fsize + 4087) / 4088; /* wrapped blocks (8B hdr each) */
             if (next_block + nblocks > total_blocks) die("out of blocks");
             /* inode */
             hfs_inode_t *ino = (hfs_inode_t *)(itable + next_ino * HFS_INODE_SIZE);
@@ -102,8 +112,20 @@ int main(int argc, char **argv) {
             if (nblocks > 0) {
                 FILE *ff = fopen(full, "rb");
                 if (!ff) die("cannot read input file");
-                uint8_t *dst = img + next_block * HFS_BLOCK_SIZE;
-                if (fread(dst, 1, (size_t)fsize, ff) != (size_t)fsize) die("short read");
+                uint64_t done = 0;
+                for (uint64_t wb = 0; wb < nblocks; wb++) {
+                    uint8_t *blk = img + (next_block + wb) * HFS_BLOCK_SIZE;
+                    uint32_t chunk = (fsize - done > 4088) ? 4088 : (uint32_t)(fsize - done);
+                    uint8_t *tmp = malloc(4088);
+                    if (!tmp) die("oom");
+                    if (fread(tmp, 1, chunk, ff) != chunk) die("short read");
+                    uint32_t crc = crc32c(tmp, chunk);
+                    memcpy(blk, &crc, 4);
+                    memcpy(blk + 4, &chunk, 4);
+                    memcpy(blk + 8, tmp, chunk);
+                    free(tmp);
+                    done += chunk;
+                }
                 fclose(ff);
                 ino->extent_count = 1;
                 ino->extents[0].logical_block = 0;
@@ -158,7 +180,7 @@ int main(int argc, char **argv) {
     sb->inode_table_start = inode_table_start;
     sb->inode_table_blocks = inode_table_blocks;
     sb->data_start = data_start;
-    sb->features = HFS_FEAT_JOURNAL | HFS_FEAT_EXTENTS;
+    sb->features = HFS_FEAT_JOURNAL | HFS_FEAT_EXTENTS | HFS_FEAT_CRC32C;
     sb->mount_count = 0;
     sb->generation = 1;
     sb->checksum = 0;
