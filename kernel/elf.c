@@ -1,6 +1,7 @@
 #include "elf.h"
 #include "vfs.h"
 #include "pmm.h"
+#include "paging.h"
 
 int elf_load(const char *path, u64 *entry_out) {
     u32 size = vfs_size(path);
@@ -46,5 +47,51 @@ int elf_load(const char *path, u64 *entry_out) {
     pmm_free_n((u64)buf, pages);
 
     if (entry_out) *entry_out = entry;
+    return 0;
+}
+
+/* Ring3 variant: map PT_LOAD segments as user pages at their vaddrs,
+ * plus a small user stack. Caller enters via enter_ring3(). */
+#define ELF_USER_STACK_BASE 0x70000000ULL
+#define ELF_USER_STACK_PAGES 2
+
+int elf_load_user(const char *path, u64 *entry_out, u64 *stack_out) {
+    u32 size = vfs_size(path);
+    if (size == 0) return -1;
+    u64 pages = (size + 4095) / 4096;
+    u8 *buf = (u8*)pmm_alloc_n(pages);
+    if (!buf) return -1;
+    if (vfs_read(path, buf, 0, size) < 0) { pmm_free_n((u64)buf, pages); return -1; }
+    elf64_hdr_t *hdr = (elf64_hdr_t*)buf;
+    if (*(u32*)hdr->ident != ELF_MAGIC || hdr->type != ELF_ET_EXEC) {
+        pmm_free_n((u64)buf, pages); return -1;
+    }
+    for (u16 i = 0; i < hdr->phnum; i++) {
+        elf64_phdr_t *ph = (elf64_phdr_t*)(buf + hdr->phoff + i * hdr->phentsize);
+        if (ph->type != ELF_PT_LOAD) continue;
+        if (ph->memsz == 0) continue;
+        u64 start = ph->vaddr & ~0xFFFULL;
+        u64 end = ph->vaddr + ph->memsz;
+        for (u64 va = start; va < end; va += 0x1000) {
+            u64 phys = pmm_alloc();
+            if (!phys) { pmm_free_n((u64)buf, pages); return -1; }
+            if (paging_map_user_page(va, phys) != 0) { pmm_free_n((u64)buf, pages); return -1; }
+            u8 *pg = (u8*)(unsigned long long)va;
+            for (u32 z = 0; z < 4096; z++) pg[z] = 0;
+        }
+        u8 *src = buf + ph->offset;
+        u8 *dst = (u8*)(unsigned long long)ph->vaddr;
+        for (u64 c = 0; c < ph->filesz; c++) dst[c] = src[c];
+    }
+    for (u32 i = 0; i < ELF_USER_STACK_PAGES; i++) {
+        u64 phys = pmm_alloc();
+        if (!phys) { pmm_free_n((u64)buf, pages); return -1; }
+        if (paging_map_user_page(ELF_USER_STACK_BASE + i * 0x1000ULL, phys) != 0) {
+            pmm_free_n((u64)buf, pages); return -1;
+        }
+    }
+    if (stack_out) *stack_out = ELF_USER_STACK_BASE + ELF_USER_STACK_PAGES * 0x1000ULL - 16;
+    if (entry_out) *entry_out = hdr->entry;
+    pmm_free_n((u64)buf, pages);
     return 0;
 }

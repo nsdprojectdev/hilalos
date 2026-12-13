@@ -307,6 +307,7 @@ static const struct {
     {"ps",        "List running tasks",              cmd_ps},
     {"kill",      "Terminate task by PID",             cmd_kill},
     {"exec",      "Spawn a task",                    cmd_exec},
+    {"exec3","Exec ELF ring3", cmd_exec},
     {"send",      "Send IPC message",                cmd_send},
     {"recv",      "Receive IPC message",             cmd_recv},
     {"counter",   "Show task counters",              cmd_counter},
@@ -690,7 +691,19 @@ static void cmd_kill(int argc, char **argv) {
 
 static void cmd_exec(int argc, char **argv) {
     if (argc < 2) {
-        ser_puts("use: exec path\n");
+        ser_puts("use: exec|exec3 path\n");
+        return;
+    }
+    if (argv[0][0] == 'e' && argv[0][4] == '3') {
+        extern int elf_load_user(const char *path, u64 *entry, u64 *stack);
+        extern void enter_ring3(void (*entry)(void), u64 user_rsp, u64 arg);
+        u64 e3 = 0, st3 = 0;
+        if (elf_load_user(argv[1], &e3, &st3) < 0) { ser_puts("exec3: elf_load_user failed\n"); return; }
+        ser_puts("exec3: ring3 entry=");
+        ser_hex(e3);
+        ser_putc('\n');
+        enter_ring3((void (*)(void))(unsigned long long)e3, st3, 0);
+        ser_puts("exec3: returned (exit/fault)\n");
         return;
     }
     u64 entry;
@@ -1915,13 +1928,13 @@ static void cmd_rawwrite(int argc, char **argv) {
     extern u64 pmm_alloc_n(u64 n);
     extern void pmm_free_n(u64 phys, u64 n);
     extern u32 cli_ip(const char *s);
-    if (argc < 4) { ser_puts("usage: rawwrite <lba>=1024 <server_ip> <file>\n"); return; }
+    if (argc < 4) { ser_puts("usage: rawwrite <lba>=640 <server_ip> <file>\n"); return; }
     u32 lba = 0;
     {
         const char *q = argv[1];
         while (*q >= '0' && *q <= '9') { lba = lba * 10u + (u32)(*q - '0'); q++; }
     }
-    if (lba < 1024u) { ser_puts("rawwrite: lba must be >= 1024 (protected boot area)\n"); return; }
+    if (lba < 640u) { ser_puts("rawwrite: lba must be >= 640 (protected boot/kernel area)\n"); return; }
     u32 sip = cli_ip(argv[2]);
     if (!sip) sip = 0x0A000201u;
     const u32 maxsz = 8u * 1024u * 1024u;

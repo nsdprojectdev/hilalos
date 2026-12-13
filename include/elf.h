@@ -36,5 +36,6 @@ typedef struct {
 #define ELF_PT_LOAD    1
 
 int elf_load(const char *path, u64 *entry_out);
+int elf_load_user(const char *path, u64 *entry_out, u64 *stack_out);
 
 #endif

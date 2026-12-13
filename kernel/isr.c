@@ -130,6 +130,12 @@ __attribute__((interrupt)) void isr_vc  (void *f, u64 e) { (void)f; panic_err("V
 __attribute__((interrupt)) void isr_sx  (void *f, u64 e) { (void)f; panic_err("SX", e); }
 __attribute__((interrupt)) void isr_gp (void *f, u64 e) {
     u64 *hw = (u64*)f;
+    if ((hw[1] & 3) == 3 && g_ring3_kernel_rsp) {
+        ser_puts("UGP RIP="); ser_hex(hw[0]);
+        ser_puts(" ERR="); ser_hex(e);
+        ser_puts(" (user killed)\n");
+        ring3_exit_asm();
+    }
     { extern void ser_puts(const char *); extern void ser_hex(u64); extern void ser_putc(char);
       ser_puts("GP RIP="); ser_hex(hw[0]); ser_puts(" CS="); ser_hex(hw[1] & 0xFFFF);
       ser_puts(" RFL="); ser_hex(hw[2]); ser_puts(" RSP="); ser_hex(hw[3]); ser_puts(" SS="); ser_hex(hw[4] & 0xFFFF);

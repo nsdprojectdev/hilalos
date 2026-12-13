@@ -15,7 +15,7 @@ ring3_enter_asm:
     movq %rcx, %gs
     pushq %rcx
     pushq %r8
-    pushq $0x202
+    pushq $0x3202 /* IF + IOPL3: user test programs may do port IO */
     movq $0x33, %rcx
     pushq %rcx
     pushq %rax
