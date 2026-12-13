@@ -159,10 +159,42 @@ int fat32_init(void) {
     return init_bpb(buf);
 }
 
+static int name_match(const char *name, DirEntry *de);
+static u32 path_parent(const char *name, const char **base);
+
 static fat32_file_t *find_file(const char *name) {
-    for (u32 i = 0; i < fat32_fs.count; i++) {
-        if (s_strcmp(fat32_fs.files[i].name, name) == 0)
-            return &fat32_fs.files[i];
+    const char *base = name;
+    u32 parent = path_parent(name, &base);
+    if (!parent || !*base) return 0;
+    if (parent == bpb.root_cluster) {
+        for (u32 i = 0; i < fat32_fs.count; i++) {
+            if (s_strcmp(fat32_fs.files[i].name, name) == 0)
+                return &fat32_fs.files[i];
+        }
+        return 0;
+    }
+    static fat32_file_t tmp;
+    u32 c = parent;
+    u8 buf[512];
+    while (c >= 2 && c < 0x0FFFFFF8) {
+        u32 base_sector = cluster_to_sector(c);
+        for (u32 s = 0; s < bpb.sectors_per_cluster; s++) {
+            if (ata_read_sectors(base_sector + s, 1, buf)) return 0;
+            for (int off = 0; off < 512; off += 32) {
+                DirEntry *de = (DirEntry*)(buf + off);
+                if (de->name[0] == 0x00) return 0;
+                if (de->name[0] == 0xE5) continue;
+                if (de->attr == 0x0F) continue;
+                if (de->attr & 0x08) continue;
+                if (!name_match(base, de)) continue;
+                fat_name_to_lfn(tmp.name, de->name);
+                tmp.size = de->size;
+                tmp.first_cluster = ((u32)de->cluster_hi << 16) | de->cluster_lo;
+                tmp.is_dir = (de->attr & 0x10) ? 1 : 0;
+                return &tmp;
+            }
+        }
+        c = read_fat_entry(c);
     }
     return 0;
 }
@@ -287,6 +319,56 @@ static int name_match(const char *name, DirEntry *de) {
     return match;
 }
 
+static u32 scan_dir_for_dir(u32 dir_cluster, const char *name) {
+    u32 c = dir_cluster;
+    u8 buf[512];
+    while (c >= 2 && c < 0x0FFFFFF8) {
+        u32 base_sector = cluster_to_sector(c);
+        for (u32 s = 0; s < bpb.sectors_per_cluster; s++) {
+            if (ata_read_sectors(base_sector + s, 1, buf)) return 0;
+            for (int off = 0; off < 512; off += 32) {
+                DirEntry *de = (DirEntry*)(buf + off);
+                if (de->name[0] == 0x00) return 0;
+                if (de->name[0] == 0xE5) continue;
+                if (de->attr == 0x0F) continue;
+                if (de->attr & 0x08) continue;
+                if (!(de->attr & 0x10)) continue;
+                if (name_match(name, de))
+                    return ((u32)de->cluster_hi << 16) | de->cluster_lo;
+            }
+        }
+        c = read_fat_entry(c);
+    }
+    return 0;
+}
+
+static u32 resolve_parent(const char *name, const char **base_out) {
+    u32 cur = bpb.root_cluster;
+    const char *p = name;
+    char comp[64];
+    for (;;) {
+        const char *slash = 0;
+        for (const char *q = p; *q; q++) { if (*q == '/') { slash = q; break; } }
+        if (!slash) { *base_out = p; return cur; }
+        int n = (int)(slash - p);
+        if (n <= 0 || n >= (int)sizeof(comp)) return 0;
+        for (int i = 0; i < n; i++) comp[i] = p[i];
+        comp[n] = 0;
+        u32 next = scan_dir_for_dir(cur, comp);
+        if (!next) return 0;
+        cur = next;
+        p = slash + 1;
+    }
+}
+
+static u32 path_parent(const char *name, const char **base) {
+    *base = name;
+    for (const char *p = name; *p; p++) {
+        if (*p == '/') return resolve_parent(name, base);
+    }
+    return bpb.root_cluster;
+}
+
 static void rescan(void) {
     fat32_fs.count = 0;
     u32 current_cluster = bpb.root_cluster;
@@ -315,9 +397,13 @@ static void rescan(void) {
 }
 
 int fat32_create(const char *name, u8 is_dir) {
+    const char *base = name;
+    u32 parent = path_parent(name, &base);
+    if (!parent || !*base) return -1;
     u8 shortname[11];
-    gen_shortname(name, shortname);
-    u32 cluster = bpb.root_cluster;
+    gen_shortname(base, shortname);
+    u32 cluster = parent;
+    u32 prev_cluster = 0;
     u8 buf[512];
     int found = 0;
     while (cluster >= 2 && cluster < 0x0FFFFFF8 && !found) {
@@ -368,15 +454,74 @@ int fat32_create(const char *name, u8 is_dir) {
                 }
             }
         }
-        if (!found) cluster = read_fat_entry(cluster);
+        if (!found) { prev_cluster = cluster; cluster = read_fat_entry(cluster); }
     }
-    if (!found) return -1;
+    if (!found) {
+        /* directory full: extend chain with a fresh zeroed cluster */
+        u32 nc = 0;
+        if (prev_cluster >= 2)
+            nc = alloc_cluster();
+        if (nc < 2) return -1;
+        if (write_fat_entry(prev_cluster, nc)) return -1;
+        {
+            u8 z[512];
+            for (int zi = 0; zi < 512; zi++) z[zi] = 0;
+            u32 nb = cluster_to_sector(nc);
+            for (u32 s = 0; s < bpb.sectors_per_cluster; s++)
+                if (ata_write_sectors(nb + s, 1, z)) return -1;
+        }
+        /* place entry in first slot of new cluster */
+        u32 nbase = cluster_to_sector(nc);
+        if (ata_read_sectors(nbase, 1, buf)) return -1;
+        {
+            DirEntry *de = (DirEntry*)buf;
+            for (int i = 0; i < 11; i++) de->name[i] = shortname[i];
+            de->attr = is_dir ? 0x10 : 0x20;
+            de->nt_reserved = 0;
+            de->tenths = 0;
+            *(u16*)((u8*)de + 14) = 0;
+            *(u16*)((u8*)de + 16) = 0;
+            *(u16*)((u8*)de + 18) = 0;
+            de->cluster_hi = 0;
+            *(u16*)((u8*)de + 22) = 0;
+            *(u16*)((u8*)de + 24) = 0;
+            de->cluster_lo = 0;
+            de->size = 0;
+            if (ata_write_sectors(nbase, 1, buf)) return -1;
+            if (is_dir) {
+                u32 dcluster = alloc_cluster();
+                if (dcluster) {
+                    u8 dbuf[512] = {0};
+                    DirEntry *dd = (DirEntry*)dbuf;
+                    dd->name[0] = '.';
+                    dd->attr = 0x10;
+                    dd->cluster_lo = dcluster & 0xFFFF;
+                    dd->cluster_hi = (dcluster >> 16) & 0xFFFF;
+                    dd = (DirEntry*)(dbuf + 32);
+                    dd->name[0] = '.';
+                    dd->name[1] = '.';
+                    dd->attr = 0x10;
+                    u32 dsector = cluster_to_sector(dcluster);
+                    ata_write_sectors(dsector, 1, dbuf);
+                    ata_read_sectors(nbase, 1, buf);
+                    de = (DirEntry*)buf;
+                    de->cluster_lo = dcluster & 0xFFFF;
+                    de->cluster_hi = (dcluster >> 16) & 0xFFFF;
+                    ata_write_sectors(nbase, 1, buf);
+                }
+            }
+        }
+        found = 1;
+    }
     rescan();
     return 0;
 }
 
 int fat32_delete(const char *name) {
-    u32 cluster = bpb.root_cluster;
+    const char *base = name;
+    u32 parent = path_parent(name, &base);
+    if (!parent || !*base) return -1;
+    u32 cluster = parent;
     u8 buf[512];
     int found = 0;
     u32 del_sector = 0;
@@ -391,7 +536,7 @@ int fat32_delete(const char *name) {
                 if (de->name[0] == 0xE5) continue;
                 if (de->attr == 0x0F) continue;
                 if (de->attr & 0x08) continue;
-                if (name_match(name, de)) {
+                if (name_match(base, de)) {
                     first_cluster = ((u32)de->cluster_hi << 16) | de->cluster_lo;
                     de->name[0] = 0xE5;
                     del_sector = base_sector + s;
@@ -412,6 +557,9 @@ del_scan_done:
 }
 
 int fat32_write_file_data(const char *name, const u8 *buf_data, u32 offset, u32 size) {
+    const char *base = name;
+    u32 parent = path_parent(name, &base);
+    if (!parent || !*base) return -1;
     fat32_file_t *f = find_file(name);
     if (!f) return -1;
     if (f->is_dir) return -1;
@@ -419,6 +567,7 @@ int fat32_write_file_data(const char *name, const u8 *buf_data, u32 offset, u32 
     if (cluster == 0) {
         cluster = alloc_cluster();
         if (!cluster) return -1;
+        f->first_cluster = cluster;
     }
     u32 spc = bpb.sectors_per_cluster;
     u32 total_sectors = (offset + size + 511) / 512;
@@ -466,7 +615,7 @@ int fat32_write_file_data(const char *name, const u8 *buf_data, u32 offset, u32 
         }
         c = read_fat_entry(c);
     }
-    u32 rc = bpb.root_cluster;
+    u32 rc = parent;
     int updated = 0;
     while (rc >= 2 && rc < 0x0FFFFFF8 && !updated) {
         u32 bs = cluster_to_sector(rc);
@@ -478,7 +627,7 @@ int fat32_write_file_data(const char *name, const u8 *buf_data, u32 offset, u32 
                 if (de->name[0] == 0x00) break;
                 if (de->name[0] == 0xE5) continue;
                 if (de->attr == 0x0F) continue;
-                if (!name_match(name, de)) continue;
+                if (!name_match(base, de)) continue;
                 u32 new_size = offset + size;
                 if (new_size > de->size || offset == 0) de->size = new_size;
                 de->cluster_lo = f->first_cluster & 0xFFFF;
@@ -494,9 +643,15 @@ int fat32_write_file_data(const char *name, const u8 *buf_data, u32 offset, u32 
 }
 
 int fat32_rename(const char *oldname, const char *newname) {
+    const char *obase = oldname;
+    const char *nbase = newname;
+    u32 parent = path_parent(oldname, &obase);
+    if (!parent || !*obase) return -1;
+    (void)path_parent(newname, &nbase);
+    if (!*nbase) return -1;
     u8 new_sn[11];
-    gen_shortname(newname, new_sn);
-    u32 cluster = bpb.root_cluster;
+    gen_shortname(nbase, new_sn);
+    u32 cluster = parent;
     u8 buf[512];
     int found = 0;
     while (cluster >= 2 && cluster < 0x0FFFFFF8 && !found) {
@@ -508,7 +663,7 @@ int fat32_rename(const char *oldname, const char *newname) {
                 if (de->name[0] == 0x00) goto rename_done;
                 if (de->name[0] == 0xE5) continue;
                 if (de->attr == 0x0F) continue;
-                if (!name_match(oldname, de)) continue;
+                if (!name_match(obase, de)) continue;
                 for (int i = 0; i < 11; i++) de->name[i] = new_sn[i];
                 if (ata_write_sectors(base_sector + s, 1, buf)) return -1;
                 found = 1;

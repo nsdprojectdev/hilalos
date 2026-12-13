@@ -1,5 +1,6 @@
 #include "keyboard.h"
 #include "pic.h"
+#include "io.h"
 #include "task.h"
 
 #define KBD_BUF_SIZE 256
@@ -16,7 +17,14 @@ void keyboard_isr(u8 scancode) {
 }
 
 int keyboard_hasc(void) {
-    return kbd_head != kbd_tail;
+    if (kbd_head != kbd_tail) return 1;
+    if (inb(0x64) & 1) {
+        { static int kdbg=0; if(!kdbg){kdbg=1;ser_puts("[K]");} }
+        u8 sc = inb(0x60);
+        keyboard_isr(sc);
+        return kbd_head != kbd_tail;
+    }
+    return 0;
 }
 
 static u8 decode(u8 sc, int shf) {
@@ -43,17 +51,56 @@ static u8 decode(u8 sc, int shf) {
 char keyboard_getc(void) {
     static int shift;
     static int caps;
+    static int e0;
+    static int brk;
+    static int altgr;
     while (1) {
-        while (kbd_head == kbd_tail) task_yield();
+        while (kbd_head == kbd_tail) { if (inb(0x64) & 1) { u8 sc = inb(0x60); keyboard_isr(sc); break; } task_yield(); }
         u8 sc = kbd_buf[kbd_tail];
         kbd_tail = (kbd_tail + 1) % KBD_BUF_SIZE;
-        if (sc == 0xE0) continue;
+        { static int pdbg=0; if(!pdbg){pdbg=1;ser_puts("[P]");} }
+        task_yield();
+        /* Prefix machine: E0 = extended, F0 = break. */
+        if (sc == 0xE0) { e0 = 1; continue; }
+        if (sc == 0xF0) { brk = 1; continue; }
+        if (e0 && !brk && sc == 0x38) { altgr = 1; e0 = 0; continue; }
+        if (e0 && brk && sc == 0x38) { altgr = 0; e0 = 0; brk = 0; continue; }
+        if (e0) {
+            e0 = 0;
+            if (brk) { brk = 0; continue; }
+            u8 emk = sc & 0x7F;
+            if (sc & 0x80) continue;
+            if (emk == 0x48) return 0x11; /* up */
+            if (emk == 0x50) return 0x12; /* down */
+            if (emk == 0x4B) return 0x13; /* left */
+            if (emk == 0x4D) return 0x14; /* right */
+            if (emk == 0x53) return 0x15; /* delete */
+            continue;
+        }
+        if (brk) {
+            brk = 0;
+            u8 mkb = sc & 0x7F;
+            if (mkb == 0x2A || mkb == 0x36) shift = 0;
+            continue;
+        }
         u8 mk = sc & 0x7F;
         int pr = !(sc & 0x80);
         if (mk == 0x2A || mk == 0x36) { shift = pr; continue; }
         if (mk == 0x1D || mk == 0x38) continue;
         if (mk == 0x3A && pr) { caps = !caps; continue; }
         if (!pr) continue;
+        if (altgr) {
+            int upper = (shift ^ caps) ? 1 : 0;
+            char t = 0;
+            if (mk == 0x22) t = upper ? 0xD0 : 0xF0;
+            else if (mk == 0x1F) t = upper ? 0xDE : 0xFE;
+            else if (mk == 0x2E) t = upper ? 0xC7 : 0xE7;
+            else if (mk == 0x18) t = upper ? 0xD6 : 0xF6;
+            else if (mk == 0x16) t = upper ? 0xDC : 0xFC;
+            else if (mk == 0x17) t = upper ? 0xDD : 0xFD;
+            if (t) return t;
+            continue;
+        }
         u8 c = decode(mk, shift ^ caps);
         if (c) return c;
     }

@@ -64,12 +64,37 @@ void paging_unmap_page(u64 virt) {
     __asm__ volatile("invlpg (%0)" : : "r"(virt) : "memory");
 }
 
+void paging_map_mmio_uc(u64 phys) {
+    u64 pdp_idx = (phys >> 30) & 0x1FF;
+    u64 pd_idx  = (phys >> 21) & 0x1FF;
+    u64 *pd = 0;
+    if (pdp_idx == 0) pd = (u64*)PD0_ADDR;
+    else if (pdp_idx == 1) pd = (u64*)PD1_ADDR;
+    else if (pdp_idx == 2) pd = (u64*)PD2_ADDR;
+    else if (pdp_idx == 3) pd = (u64*)PD3_ADDR;
+    if (!pd) return;
+    u64 pde = pd[pd_idx];
+    if (!(pde & PAGE_P) || !(pde & PAGE_PS)) return;
+    pd[pd_idx] = pde | 0x08ULL | 0x10ULL;
+    __asm__ volatile("invlpg (%0)" : : "r"(phys) : "memory");
+}
+
 static void fill_pd(volatile u64 *pd, u64 base, int count) {
     for (int i = 0; i < count && i < 512; i++)
         pd[i] = (base + i * 0x200000ULL) | PAGE_P | PAGE_RW | PAGE_PS;
 }
 
 void paging_init(void) {
+    /* Chain-load (kexec-style) safety: if CR3 already points at our live
+       identity-map tables, rebuilding them in place would destroy the
+       very mappings this code runs under (triple fault / #PF in fill).
+       The tables match our layout by construction, so skip the rebuild. */
+    {
+        u64 cur_cr3;
+        __asm__ volatile("mov %%cr3, %0" : "=r"(cur_cr3));
+        if ((cur_cr3 & ~0xFFFULL) == PML4_ADDR)
+            return;
+    }
     volatile u64 *pml4 = (u64*)PML4_ADDR;
     volatile u64 *pdp  = (u64*)PDP_ADDR;
     volatile u64 *pd0  = (u64*)PD0_ADDR;

@@ -52,7 +52,7 @@ static void rw(volatile u32 *b, int o, u32 v) { b[o/4]=v; }
 
 int ahci_init(void) {
     int found_bus = -1, found_dev = -1, found_func = -1;
-    for (int bus = 0; bus < 1 && found_bus < 0; bus++) {
+    for (int bus = 0; bus < 256 && found_bus < 0; bus++) {
         for (int dev = 0; dev < 32 && found_bus < 0; dev++) {
             u32 vendev = pci_read(bus, dev, 0, 0);
             if ((vendev & 0xFFFF) == 0xFFFF || (vendev & 0xFFFF) == 0x0000) continue;
@@ -278,3 +278,49 @@ int ahci_write_sectors(u32 lba, u32 count, const u8 *buf) {
     pmm_free(ct_phys);
     return err ? -1 : 0;
 }
+int ahci_identify(u16 *out) {
+    if (!hba_ok || port_idx < 0) return -1;
+    volatile u32 *p = abar + PORT_OFF(port_idx) / 4;
+    cmd_hdr_t *cl = (cmd_hdr_t*)(unsigned long long)cl_phys;
+    u64 dma_phys = pmm_alloc();
+    u64 ct_phys = pmm_alloc();
+    if (!dma_phys || !ct_phys) {
+        if (dma_phys) pmm_free(dma_phys);
+        if (ct_phys) pmm_free(ct_phys);
+        return -1;
+    }
+    cmd_tbl_t *ct = (cmd_tbl_t*)(unsigned long long)ct_phys;
+    for (u32 i = 0; i < 0x80/4; i++) ((volatile u32*)ct)[i] = 0;
+    ct->cfis.fis_type = 0x27;
+    ct->cfis.flags = 0x80;
+    ct->cfis.command = 0xEC;
+    ct->cfis.device = 0x00;
+    prdt_t *prdt = (prdt_t*)((u8*)ct + 0x80);
+    prdt->dba = (u32)dma_phys;
+    prdt->dbc = (512 - 1) | 0x80000000;
+    cl[0].flags = 0x00010000;
+    cl[0].prdbc = 512;
+    cl[0].ctba = (u32)ct_phys;
+    u32 tw = 100000;
+    while ((rr(p,0x20) & 0x88) && --tw);
+    if (!tw) { pmm_free(dma_phys); pmm_free(ct_phys); return -1; }
+    rw(p, 0x10, 0xFFFFFFFF);
+    rw(p, 0x38, 1);
+    u32 tout = 500000;
+    while ((rr(p,0x38) & 1) && --tout);
+    int ok = 1;
+    if (!tout) ok = 0;
+    else {
+        u32 tfd = rr(p, 0x20);
+        if (tfd & 0x01) { rw(p, 0x30, rr(p,0x30)); ok = 0; }
+    }
+    if (ok) {
+        u8 *src = (u8*)(unsigned long long)dma_phys;
+        for (int i=0;i<256;i++) out[i] = src[i*2] | (src[i*2+1]<<8);
+        if (out[0]==0x0000 || out[0]==0xFFFF) ok=0;
+    }
+    pmm_free(dma_phys);
+    pmm_free(ct_phys);
+    return ok ? 0 : -1;
+}
+

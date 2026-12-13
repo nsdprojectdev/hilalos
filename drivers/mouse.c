@@ -6,6 +6,7 @@
 #define PS2_DATA 0x60
 
 static volatile int m_x, m_y, m_btn;
+static volatile u64 m_irqs;
 
 static int wait_write(void) {
     int t = 100000;
@@ -37,6 +38,7 @@ static void mouse_cmd(u8 c) {
 }
 
 void mouse_isr(u8 data) {
+    m_irqs++;
     static int st;
     static int p[3];
     p[st] = data;
@@ -65,9 +67,22 @@ int mouse_init(void) {
     ps2_read();
     mouse_cmd(0xF4);
     ps2_read();
-    //pic_unmask(12);
+    pic_unmask(12);
     m_x = 640; m_y = 400; m_btn = 0;
     return 0;
+}
+
+u64 mouse_irq_count(void) {
+    return m_irqs;
+}
+
+void mouse_usb_input(u8 buttons, int dx, int dy) {
+    m_x += dx;
+    m_y += dy;
+    if (m_x < 0) { m_x = 0; } else if (m_x > 20000) { m_x = 20000; }
+    if (m_y < 0) { m_y = 0; } else if (m_y > 20000) { m_y = 20000; }
+    m_btn = buttons & 7;
+    m_irqs++;
 }
 
 void mouse_get_state(int *x, int *y, int *buttons) {

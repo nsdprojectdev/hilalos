@@ -2,11 +2,14 @@
 #include "idt.h"
 #include "io.h"
 #include "pic.h"
+#include "apic.h"
 #include "keyboard.h"
 #include "mouse.h"
 #include "task.h"
 #include "panic.h"
 #include "syscall.h"
+#include "paging.h"
+#include "vfs.h"
 
 __attribute__((interrupt)) void isr_div (void *f) { (void)f; panic("DIV 0"); }
 __attribute__((interrupt)) void isr_debug(void *f) { (void)f; panic("DEBUG"); }
@@ -166,6 +169,17 @@ __attribute__((interrupt)) void isr_gp (void *f, u64 e) {
     (void)f; panic_err("GP", e);
 }
 __attribute__((interrupt)) void isr_pf (void *f, u64 e) {
+    u64 *hw = (u64*)f;
+    if ((hw[1] & 3) == 3 && g_ring3_kernel_rsp) {
+        u64 cr2;
+        __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+        ser_puts("UPF RIP="); ser_hex(hw[0]);
+        ser_puts(" ERR="); ser_hex(e);
+        ser_puts(" CR2="); ser_hex(cr2);
+        ser_puts(" (user killed)\n");
+        ser_puts("UPF->K\n");
+        ring3_exit_asm();
+    }
     ud_dump_all((u64*)f);
     (void)f; panic_err("PF", e);
 }
@@ -189,8 +203,11 @@ void resume_trace(u64 t, u64 rip, u64 rsp, u64 flag, u64 faddr) {
     resume_log[i][4] = faddr;
 }
 
+void restore_bad_trace(void) __attribute__((used));
+void restore_bad_trace(void) { ser_puts("RBAD\n"); }
 void watch_tick(void) __attribute__((used));
 void watch_tick(void) {
+    { extern void wd_tick(void); wd_tick(); }
     extern volatile u64 tick;
     u64 t = tick;
     int idx = (int)((t - 1) & 7);
@@ -213,26 +230,171 @@ u64 isr_get_tick(void) { return tick; }
 
 void timer_trace(u64 t, u64 irip, u64 saved, u64 frsp) __attribute__((used));
 void timer_trace(u64 t, u64 irip, u64 saved, u64 frsp) {
-    extern void ser_puts(const char *); extern void ser_hex(u64); extern void ser_putc(char);
-    ser_puts("TT"); ser_hex(t);
-    ser_puts(" irip="); ser_hex(irip);
-    ser_puts(" saved="); ser_hex(saved);
-    ser_puts(" frsp="); ser_hex(frsp);
-    ser_putc('\n');
+    (void)t; (void)irip; (void)saved; (void)frsp;
+    return;
 }
 
 static volatile int got_key __attribute__((unused));
 
 extern void isr_syscall_entry(void);
 
+u64 g_ring3_kernel_rsp;
+
+/* Validate that [addr, addr+len) lies in user-accessible pages. */
+static int user_ok(u64 a, u64 n) {
+    if (n == 0) return 1;
+    if (a < 0x1000) return 0;
+    if (a + n < a) return 0;
+    u64 end = a + n - 1;
+    if ((end >> 39) != 0) return 0;
+    u64 last = end & ~0xFFFULL;
+    for (u64 p = a & ~0xFFFULL; ; p += 0x1000) {
+        u64 pdp_i = (p >> 30) & 0x1FF;
+        u64 pd_i  = (p >> 21) & 0x1FF;
+        u64 pt_i  = (p >> 12) & 0x1FF;
+        u64 *pdp = (u64*)0x301000ULL;
+        u64 pe = pdp[pdp_i];
+        if (!(pe & PAGE_P) || !(pe & PAGE_US)) return 0;
+        u64 *pd = (u64*)(pe & 0xFFFFFFFFFFFFF000ULL);
+        u64 pde = pd[pd_i];
+        if (!(pde & PAGE_P)) return 0;
+        if (pde & PAGE_PS) {
+            if (!(pde & PAGE_US)) return 0;
+        } else {
+            if (!(pde & PAGE_US)) return 0;
+            u64 *pt = (u64*)(pde & 0xFFFFFFFFFFFFF000ULL);
+            u64 pte = pt[pt_i];
+            if (!(pte & PAGE_P) || !(pte & PAGE_US)) return 0;
+        }
+        if (p >= last) break;
+    }
+    return 1;
+}
+
+static int user_strcpy(char *dst, u64 uaddr, u64 max) {
+    for (u64 i = 0; i < max; i++) {
+        if (!user_ok(uaddr + i, 1)) return -1;
+        char c = *(char*)(uaddr + i);
+        dst[i] = c;
+        if (!c) return (int)i;
+    }
+    return -1;
+}
+
+#define UFDS 8
+static struct { char name[64]; u32 off; u8 used; } ufds[UFDS];
+
+static int ufd_get(u64 fd) {
+    if (fd < 3 || fd >= 3 + UFDS) return -1;
+    int i = (int)(fd - 3);
+    return ufds[i].used ? i : -1;
+}
+
 void isr_syscall_c(syscall_frame_t *frame) __attribute__((used));
 void isr_syscall_c(syscall_frame_t *frame) {
+    if (frame->rax < 10) {
+        char _sb[3]; _sb[0]='S'; _sb[1]=(char)('0'+(char)frame->rax); _sb[2]=0;
+        extern void net_telem(const char *s); net_telem(_sb);
+    }
     switch (frame->rax) {
         case SYS_EXIT:
+            if (g_ring3_kernel_rsp) ring3_exit_asm();
             __asm__ volatile("cli; hlt");
             break;
-        case SYS_WRITE:
-            ser_putc((char)frame->rdi);
+        case SYS_WRITE: {
+            u64 fd = frame->rdi, buf = frame->rsi, len = frame->rdx;
+            if (len > 4096) len = 4096;
+            if (fd == 1 || fd == 2) {
+                if (!user_ok(buf, len)) { frame->rax = (u64)-1; break; }
+                for (u64 i = 0; i < len; i++) ser_putc(((char*)buf)[i]);
+                frame->rax = len;
+            } else {
+                int i = ufd_get(fd);
+                if (i < 0) { frame->rax = (u64)-1; break; }
+                u8 kb[256];
+                if (len > 256) len = 256;
+                if (!user_ok(buf, len)) { frame->rax = (u64)-1; break; }
+                for (u64 j = 0; j < len; j++) kb[j] = ((u8*)buf)[j];
+                int r = vfs_write(ufds[i].name, kb, ufds[i].off, (u32)len);
+                if (r < 0) { frame->rax = (u64)-1; break; }
+                ufds[i].off += (u32)r;
+                frame->rax = (u64)r;
+            }
+            break;
+        }
+        case SYS_READ: {
+            u64 fd = frame->rdi, buf = frame->rsi, len = frame->rdx;
+            if (len == 0) { frame->rax = 0; break; }
+            if (!user_ok(buf, len > 256 ? 256 : len)) { frame->rax = (u64)-1; break; }
+            if (fd == 0) {
+                u64 n = 0;
+                while (n < len && n < 256 && keyboard_hasc()) {
+                    ((char*)buf)[n++] = keyboard_getc();
+                }
+                frame->rax = n;
+            } else {
+                int i = ufd_get(fd);
+                if (i < 0) { frame->rax = (u64)-1; break; }
+                if (len > 256) len = 256;
+                int r = vfs_read(ufds[i].name, (u8*)buf, ufds[i].off, (u32)len);
+                if (r < 0) { frame->rax = (u64)-1; break; }
+                ufds[i].off += (u32)r;
+                frame->rax = (u64)r;
+            }
+            break;
+        }
+        case SYS_OPEN: {
+            char path[64];
+            if (user_strcpy(path, frame->rdi, 63) < 0) { frame->rax = (u64)-1; break; }
+            if (vfs_is_dir(path)) { frame->rax = (u64)-1; break; }
+            if (!vfs_exists(path)) {
+                if (!(frame->rsi & SYS_OPEN_CREAT)) { frame->rax = (u64)-1; break; }
+                if (vfs_create(path, 0) != 0) { frame->rax = (u64)-1; break; }
+            }
+            int slot = -1;
+            for (int i = 0; i < UFDS; i++) if (!ufds[i].used) { slot = i; break; }
+            if (slot < 0) { frame->rax = (u64)-1; break; }
+            int k = 0;
+            for (; path[k] && k < 63; k++) ufds[slot].name[k] = path[k];
+            ufds[slot].name[k] = 0;
+            ufds[slot].off = 0;
+            ufds[slot].used = 1;
+            frame->rax = (u64)(slot + 3);
+            break;
+        }
+        case SYS_CLOSE: {
+            int i = ufd_get(frame->rdi);
+            if (i < 0) { frame->rax = (u64)-1; break; }
+            ufds[i].used = 0;
+            frame->rax = 0;
+            break;
+        }
+        case SYS_SEEK: {
+            int i = ufd_get(frame->rdi);
+            if (i < 0) { frame->rax = (u64)-1; break; }
+            long long off = (long long)frame->rsi;
+            long long base = 0;
+            if (frame->rdx == 1) base = (long long)ufds[i].off;
+            else if (frame->rdx == 2) base = (long long)vfs_size(ufds[i].name);
+            long long n = base + off;
+            if (n < 0) { frame->rax = (u64)-1; break; }
+            ufds[i].off = (u32)n;
+            frame->rax = (u64)n;
+            break;
+        }
+        case SYS_SLEEP: {
+            u64 dt = (frame->rdi + 9) / 10;
+            u64 t0 = tick;
+            while (tick - t0 < dt) __asm__ volatile("sti; hlt");
+            frame->rax = 0;
+            break;
+        }
+        case SYS_GETKEY:
+            if (keyboard_hasc()) frame->rax = (u64)(u8)keyboard_getc();
+            else frame->rax = (u64)-1;
+            break;
+        case SYS_GETPID:
+            frame->rax = 1;
             break;
         case SYS_GET_TICK:
             frame->rax = tick;
@@ -243,13 +405,22 @@ void isr_syscall_c(syscall_frame_t *frame) {
     }
 }
 
+__attribute__((interrupt)) void isr_spurious(void *f) {
+    (void)f;
+}
+
 __attribute__((interrupt)) void isr_keyboard(void *f) {
     (void)f;
     u8 sc = inb(0x60);
     keyboard_isr(sc);
-    pic_eoi(1);
+    irq_eoi(1);
 }
-__attribute__((interrupt)) void isr_mouse(void *f) { (void)f; }
+__attribute__((interrupt)) void isr_mouse(void *f) {
+    (void)f;
+    u8 data = inb(0x60);
+    mouse_isr(data);
+    irq_eoi(12);
+}
 extern void isr_timer_preempt(void);
 #include "task.h"
 void isr_init(void) __attribute__((used));
@@ -284,4 +455,5 @@ void isr_init(void) {
     idt_set(33, (u64)isr_keyboard, 0xE, 0);
     idt_set(44, (u64)isr_mouse, 0xE, 0);
     idt_set(0x80, (u64)isr_syscall_entry, 0xE, 3);
+    idt_set(0xFF, (u64)isr_spurious, 0xE, 0);
 }

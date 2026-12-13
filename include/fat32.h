@@ -3,7 +3,7 @@
 
 #include "hilalos.h"
 
-#define FAT32_MAX_FILES 64
+#define FAT32_MAX_FILES 256
 #define FAT32_NAME_LEN  64
 
 typedef struct {

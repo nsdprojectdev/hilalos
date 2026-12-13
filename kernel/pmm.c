@@ -55,8 +55,8 @@ void pmm_init(bit_table *bit) {
 
     u64 kernel_start = 0x100000;
     extern u8 kernel_bin_end[]; u64 kernel_end = (u64)kernel_bin_end;
-    u64 bit_start = 0x80000;
-    u64 bit_end = 0x80200;
+    u64 bit_start = ((u64)bit) & ~0xFFFULL;
+    u64 bit_end = (((u64)bit) + 0x1000) & ~0xFFFULL;
     u64 bitmap_start = PMM_BITMAP_ADDR;
     u64 bitmap_end = PMM_BITMAP_ADDR + bitmap_size;
     u64 mmap_start = bit->mmap.addr;
@@ -86,7 +86,7 @@ void pmm_init(bit_table *bit) {
     mark_range(0x000000, 0x080000, 1);
     mark_range(bit_start, bit_end, 1);
     mark_range(kernel_start, kernel_end, 1);
-    mark_range(0x300000, 0x305000, 1);
+    mark_range(0x300000, 0x306000, 1);
     mark_range(bitmap_start, bitmap_end, 1);
     mark_range(mmap_start, mmap_end, 1);
     mark_range(fb_start, fb_end, 1);

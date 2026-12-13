@@ -48,6 +48,7 @@ int service_stop(const char *name) {
     if (i < 0) return -1;
     service_t *s = &g_services[i];
     if (s->state != SERVICE_RUNNING) return -1;
+    if (s->pid) task_kill(s->pid);
     s->state = SERVICE_STOPPED;
     s->pid = 0;
     return 0;

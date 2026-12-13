@@ -24,5 +24,8 @@ typedef struct {
 } gui_win_t;
 
 void gui_start(void);
+void gui_shot(void);
+void gui_shot_net(void);
+void fbshot_net(void);
 
 #endif

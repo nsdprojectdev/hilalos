@@ -1,5 +1,6 @@
 #include "pic.h"
 #include "io.h"
+#include "apic.h"
 
 #define PIC1_CMD  0x20
 #define PIC1_DATA 0x21
@@ -41,7 +42,14 @@ void pic_eoi(int irq) {
     outb(PIC1_CMD, 0x20);
 }
 
+void pic_mask_all(void) {
+    pic_mask_val = 0xFFFF;
+    outb(PIC1_DATA, 0xFF);
+    outb(PIC2_DATA, 0xFF);
+}
+
 void pic_unmask(int irq) {
+    if (apic_is_enabled()) return;
     pic_mask_val &= ~(1 << irq);
     if (irq < 8)
         outb(PIC1_DATA, pic_mask_val & 0xFF);
@@ -50,6 +58,7 @@ void pic_unmask(int irq) {
 }
 
 void pic_mask(int irq) {
+    if (apic_is_enabled()) return;
     pic_mask_val |= (1 << irq);
     if (irq < 8)
         outb(PIC1_DATA, pic_mask_val & 0xFF);

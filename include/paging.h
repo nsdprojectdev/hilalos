@@ -11,5 +11,6 @@
 void paging_init(void);
 int paging_map_user_page(u64 virt, u64 phys);
 void paging_unmap_page(u64 virt);
+void paging_map_mmio_uc(u64 phys);
 
 #endif

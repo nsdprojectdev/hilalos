@@ -55,3 +55,59 @@
   [23:16] is read correctly and a function loop is added.
 - Impact: harmless in practice since NICs live on fn0; will be handled as a
   separate improvement later.
+
+## 2026-08-08 — Session: preempt/cli corruption, FAT32 write, USB legacy boot
+
+### BUG: CLI random garbage print + stall (register clobber in resume path) (FIXED)
+- Symptom: intermittent "hilal> " prompt printed as `hi\x80\xFE\n\rt\x01\xC3\xBF\r` and CLI appeared stalled.
+- Root cause: `kernel/isr_preempt.S` `.restore` popped the task's 15 registers, then
+  called the C function `resume_trace` (isr.c) BEFORE `iretq`. The C call clobbered the
+  task's caller-saved registers (r9 held the "hilal> " string pointer 0x110515 in rodata).
+  r9 became 0x100d59 (code in ser_putc's newline check: `cmp $0x0a,%sil; je +1; ret;
+  bf 0d 00 00 00; jmp ser_putc`), so the CLI loop printed code bytes 0x100d5a-0x100d62
+  (`80 FE 0A 74 01 C3 BF 0D`) as a string — byte-identical match in the serial dump.
+  The "stall" was just the CLI then waiting in keyboard_getc; the system was healthy.
+- Fix: `call resume_trace` moved BEFORE the pops. With rsp at frame[0]: flag@120,
+  RIP@128, RSP@152. (caller-saved regs are about to be restored by the pops anyway).
+- Verification (notebook nsd1@<TAILSCALE-IP>, KVM): 30/30 boots OK, no `\x80\xfe` garbage
+  in 30 serial logs, soak tests: 5 min (13/13 echo checks) + 15 min (37/37 checks) OK.
+- Note: 1 of 30 earlier boots was a false "stall" — firmware (OVMF/BDS) hadn't booted the
+  kernel yet within the 12s deadline (all pmemsave dumps all-zero). stall_hunt.py now
+  distinguishes "FIRMWARE stall" (kernel banner not seen) from a real kernel stall.
+
+### BUG: FAT32 fresh-file write never wrote data to disk (FIXED)
+- Symptom: `cp commands.txt io1a.txt` said "ok", `ls` showed 686 bytes, but `cat`/`cp`
+  read back 0 bytes ("read failed").
+- Root cause: `fs/fat32.c` `fat32_write_file_data`: for a new file first_cluster==0 →
+  `alloc_cluster()` was called but the result was never assigned to `f->first_cluster`
+  (the `if (cluster_count == 0)` branch below is dead: alloc_cluster leaves the FAT entry
+  marked 0x0FFFFFFF EOC, so cluster_count==1). Data never hit the disk; the dir entry got
+  size=686 but cluster=0 → reads followed a 0-cluster chain → 0 bytes.
+- Fix: `f->first_cluster = cluster;` right after `alloc_cluster()` in the fresh-file path.
+- Verification (q35 + AHCI in QEMU): `touch`/`cp romfs→fat32`/`cp fat32→fat32`/`cat`
+  content byte-identical (686 B commands.txt, 6/6 files in captured logs).
+- OPEN: intermittent hang during disk→disk `cp` (~1 in 30 runs; 29 clean). Capture with
+  dumps (iohang.py) before closing.
+
+### BUG: Legacy BIOS boot from USB failed — "Boot error" on screen (FIXED, verify on HW)
+- Root cause: `boot/stage1.asm` + `boot/stage2.asm` loaded stage2 and the kernel via raw
+  ATA PIO (ports 0x1F0/0x1F7). A USB stick is not on the IDE bus → read failed →
+  stage1's `disk_err` printed "Boot error". (Also fails on AHCI-mode SATA.)
+- Fix: stage1 rewritten to load everything via BIOS Int 13h EDD (AH=42h, up to 3 tries)
+  with a CHS fallback (AH=02h + AH=08h geometry): stage2 LBA 1-63 → 0x10000, kernel
+  LBA 64-255 → 0x80000; sets "SK" magic at 0x60000. stage2 (pmode_entry) checks the
+  magic → `rep movsd` 96KB 0x80000 → 0x100000; ATA PIO path kept as fallback when the
+  magic is absent. Layout in mkimg_bios.sh unchanged (partition at LBA 256).
+- Also fixed: NASM silently truncated 16-bit mode addresses > 0xFFFF (`mov word
+  [0x60000]` became `[0x0]`, `add di,0x10000` became `add di,0x0`) — used `a32`
+  prefix / dropped the 64KB-crossing check (buffers are 512-aligned, chunks ≤ 64).
+- Status: builds clean (stage1 ~470 B < 446-byte pad OK, verified by disassembly);
+  USB image written to notebook /dev/sdd (TransMemory 7.3G, legacy firmware there).
+  QEMU+SeaBIOS legacy boot verification in progress on the notebook.
+
+### Test tooling added (/tmp/opencode, run on notebook nsd1 over SSH)
+- stall_hunt.py — KVM boot loop, prompt check, pmemsave dumps on stall, firmware-stall filter.
+- soak_hunt.py — boots, then `sendkey` types `echo soakcheckN` every 20s; PASS when echoed.
+- iotest.py — touch/cp/cat/rm + host-side byte comparison of cat payloads.
+- iohang.py — io sequence with hang detection + pmemsave + regs capture.
+- probe.py — interactive command probe (ls/disk/nvme) for pc vs q35 machines.

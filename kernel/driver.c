@@ -7,6 +7,7 @@
 #include "usb.h"
 #include "nvme.h"
 #include "nic.h"
+#include "hda.h"
 #endif
 
 static driver_t *g_drivers[DRIVER_MAX];
@@ -36,6 +37,9 @@ static driver_t g_nvme_driver = {
 static driver_t g_nic_driver = {
     "nic", "E1000 network driver", nic_init, 0, 0
 };
+static driver_t g_hda_driver = {
+    "hda", "Intel HD Audio driver", hda_init, 0, 0
+};
 #endif
 
 static int s_strcmp(const char *a, const char *b) {
@@ -53,8 +57,13 @@ void drivers_init(void) {
     driver_register(&g_usb_driver);
     driver_register(&g_nvme_driver);
     driver_register(&g_nic_driver);
+    driver_register(&g_hda_driver);
 #endif
     for (int i = 0; i < g_driver_count; i++) {
+        extern void ser_puts(const char *);
+        ser_puts("[drv] ");
+        ser_puts(g_drivers[i]->name);
+        ser_puts("\n");
         if (g_drivers[i]->init && g_drivers[i]->init() == 0)
             g_drivers[i]->loaded = 1;
     }

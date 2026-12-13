@@ -16,5 +16,8 @@
 int ata_init(void);
 int ata_read_sectors(u32 lba, u32 count, u8 *buf);
 int ata_write_sectors(u32 lba, u32 count, const u8 *buf);
+int ata_identify(char *model_out, u64 *lba_out);
+extern u16 ata_sel_base;
+extern u8 ata_sel_drive;
 
 #endif

@@ -20,7 +20,9 @@ void task_init(void) {
 }
 
 void task_sched(void) {
+#if !defined(NO_REAP)
     if (ready_head) task_reap();
+#endif
     if (!ready_head || !current) return;
     u32 tries = 0;
     task_t *t = current->next;
@@ -91,7 +93,48 @@ static void task_exit(void) {
 void task_exit_cleanup(void) {
     task_exit();
 }
-void task_reap(void) {    if (!ready_head) return;    task_t **pp = &ready_head;    int restarted;    do {        restarted = 0;        pp = &ready_head;        while (*pp) {            task_t *t = *pp;            if (t->state == TASK_DEAD && t != current) {                task_t *next = t->next;                *pp = (next == t) ? NULL : next;                if (t->stack_addr) pmm_free(t->stack_addr);                pmm_free((u64)t);                if (!*pp) { ready_head = ready_tail = NULL; break; }                restarted = 1;                break;            }            if ((*pp)->next == ready_head) break;            pp = &(*pp)->next;        }    } while (restarted && ready_head);    if (ready_head) {        task_t *t = ready_head;        while (t->next != ready_head) t = t->next;        ready_tail = t;    }}
+void task_reap(void) {
+    task_t *t, *prev, *next, *w;
+    int n, m;
+    if (!ready_head || !current) return;
+    /* Find true tail (node whose next == head); bounded. */
+    prev = NULL;
+    w = ready_head;
+    for (m = 0; m < 132; m++) {
+        if (!w || !w->next) return;
+        if (w->next == ready_head) { prev = w; break; }
+        w = w->next;
+    }
+    if (!prev) return;
+    ready_tail = prev;
+    /* Single pass: unlink DEAD tasks (never current). */
+    t = ready_head;
+    for (n = 0; n < 132; n++) {
+        if (!t) { ready_tail = prev; return; }
+        next = t->next;
+        if (t->state == TASK_DEAD && t != current) {
+            if (next == t) {
+                if (t->stack_addr) pmm_free(t->stack_addr);
+                pmm_free((u64)t);
+                ready_head = NULL;
+                ready_tail = NULL;
+                return;
+            }
+            if (t == ready_head) ready_head = next;
+            if (t == ready_tail) ready_tail = prev;
+            prev->next = next;
+            if (t->stack_addr) pmm_free(t->stack_addr);
+            pmm_free((u64)t);
+            t = next;
+            if (t == ready_head) break;
+            continue;
+        }
+        prev = t;
+        t = next;
+        if (t == ready_head) break;
+    }
+    ready_tail = prev;
+}
 
 void task_go(void (*entry)(void)) {
     task_t *t = (task_t*)pmm_alloc();
@@ -108,15 +151,16 @@ void task_go(void (*entry)(void)) {
         t->stack_addr = sp_addr;
         u64 *sp = (u64*)(sp_addr + STACK_SIZE);
 
-        *--sp = 0x10;                             // SS (GDT_DATA ring 0)
-        *--sp = sp_addr + STACK_SIZE;              // saved RSP = top of stack
-        *--sp = 0x202;                            // RFLAGS (IF=1)
-        *--sp = 0x08;                             // CS (GDT_CODE64)
-        *--sp = (u64)entry;                       // RIP
-        *--sp = 0;                                // flag = 0 (initial start)
-        for (int i = 0; i < 15; i++) *--sp = 0;  // regs: RAX..R15
+        *--sp = 0x10;
+        *--sp = sp_addr + STACK_SIZE;
+        *--sp = 0x202;
+        *--sp = 0x08;
+        *--sp = (u64)entry;
+        *--sp = 0;
+        for (int i = 0; i < 15; i++) *--sp = 0;
         t->rsp = (u64)sp;
     } else {
+        t->stack_addr = 0;
         t->rsp = 0;
     }
 
@@ -131,11 +175,13 @@ void task_go(void (*entry)(void)) {
 }
 
 task_t *task_create(void (*entry)(void)) {
+    int was_locked = sched_locked;
+    sched_locked = 1;
     task_t *t = (task_t*)pmm_alloc();
-    if (!t) return NULL;
+    if (!t) { sched_locked = was_locked; return NULL; }
 
     u64 sp_addr = pmm_alloc();
-    if (!sp_addr) { pmm_free((u64)t); return NULL; }
+    if (!sp_addr) { pmm_free((u64)t); sched_locked = was_locked; return NULL; }
     t->stack_addr = sp_addr;
 
     u64 *sp = (u64*)(sp_addr + STACK_SIZE);
@@ -158,11 +204,24 @@ task_t *task_create(void (*entry)(void)) {
     t->next = ready_head;
     ready_tail = t;
 
+    sched_locked = was_locked;
     return t;
 }
 
 u64 task_get_pid(void) {
     return current ? current->pid : 0;
+}
+
+
+/* Mark a task dead; task_reap() (via task_sched) frees its stack+struct.
+   Returns 0 ok, -1 no such pid, -2 cannot kill the running task. */
+int task_kill(u64 pid) {
+    task_t *t = task_find(pid);
+    if (!t) return -1;
+    if (t == current) return -2;
+    if (t->state == TASK_DEAD) return -3;
+    t->state = TASK_DEAD;
+    return 0;
 }
 
 task_t *task_find(u64 pid) {

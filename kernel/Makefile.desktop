@@ -16,6 +16,7 @@ OBJS = \
 	entry.o cli.o pmm.o idt.o isr.o isr_preempt.o pic.o \
 	paging.o kmalloc.o task.o panic.o gdt.o elf.o \
 	driver.o security.o resource.o service.o \
+	user_test.o \
 	ata.o ahci.o keyboard.o mouse.o usb.o nvme.o nic.o \
 	fat32.o romfs.o vfs.o part.o gui.o trace.o
 

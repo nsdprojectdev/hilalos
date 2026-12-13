@@ -30,4 +30,9 @@ SECTIONS
         kernel_bss_end = .;
     }
     kernel_bin_end = .;
+
+    /DISCARD/ : {
+        *(.eh_frame*)
+        *(.comment*)
+    }
 }

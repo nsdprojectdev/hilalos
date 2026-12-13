@@ -1,0 +1,90 @@
+#!/bin/bash
+set -u
+SRC=/home/nsd/hilal_backups/hilalos_p53kbd.img
+IMG=/tmp/qv/p53.img
+cp -f "$SRC" "$IMG"
+pkill -f "^qemu-system-x86_64" 2>/dev/null
+sleep 0.5
+rm -f /tmp/qv/p53mon.sock /tmp/qv/p53.sock /tmp/qv/qemu.pid
+
+qemu-system-x86_64 \
+  -drive file="$IMG",format=raw,cache=none \
+  -display none -m 512 \
+  -serial unix:/tmp/qv/p53.sock,server,nowait \
+  -monitor unix:/tmp/qv/p53mon.sock,server,nowait \
+  -netdev user,id=n0,tftp=/tmp/qv/srv -device e1000,netdev=n0 \
+  -pidfile /tmp/qv/qemu.pid -daemonize >/tmp/qv/qemu.err 2>&1
+echo "QEMU_LAUNCH_RC=$?"
+
+python3 - <<'PY'
+import socket, time, sys
+t0 = time.time()
+ser = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+ser.settimeout(5)
+ser.connect('/tmp/qv/p53.sock')
+ser.setblocking(False)
+sbuf = bytearray()
+def sdrain():
+    try:
+        while True:
+            d = ser.recv(65536)
+            if not d: break
+            sbuf.extend(d)
+    except BlockingIOError: pass
+    except Exception: pass
+
+mon = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+mon.settimeout(10)
+mon.connect('/tmp/qv/p53mon.sock')
+mon.setblocking(False)
+def mdrain():
+    try:
+        while True:
+            d = mon.recv(65536)
+            if not d: break
+    except BlockingIOError: pass
+    except Exception: pass
+def sendkey(k):
+    mon.sendall(("sendkey %s\n" % k).encode())
+    print(">>> sendkey %s at t=%.2f" % (k, time.time()-t0)); sys.stdout.flush()
+
+pri = 0
+def show(label):
+    global pri
+    txt = bytes(sbuf[pri:]).decode('utf-8', 'replace').replace('\r', '')
+    pri = len(sbuf)
+    print("--- %s ---" % label)
+    print(txt)
+    sys.stdout.flush()
+
+while time.time() - t0 < 1.5:
+    sdrain(); time.sleep(0.1)
+sendkey("spc")
+while time.time() - t0 < 20:
+    sdrain(); time.sleep(0.15)
+    if b"Auto-boot shell in" in sbuf:
+        break
+show("MENU ilk hali")
+time.sleep(1.0); sdrain()
+
+sendkey("down"); time.sleep(2.0); sdrain()
+show("down-ok sonrası")
+sendkey("down"); time.sleep(2.0); sdrain()
+show("down-ok x2 sonrası")
+sendkey("j"); time.sleep(2.0); sdrain()
+show("j (down harfi) sonrası")
+sendkey("j"); time.sleep(2.0); sdrain()
+show("j x2 sonrası")
+sendkey("k"); time.sleep(2.0); sdrain()
+show("k (up harfi) sonrası")
+sendkey("3"); time.sleep(6.0); sdrain()
+show("3 (netboot) sonrası")
+ser.close()
+try: mon.sendall(b"quit\n")
+except Exception: pass
+mon.close()
+PY
+
+[ -f /tmp/qv/qemu.pid ] && kill "$(cat /tmp/qv/qemu.pid)" 2>/dev/null
+pkill -f "^qemu-system-x86_64" 2>/dev/null
+echo SCRIPT_DONE

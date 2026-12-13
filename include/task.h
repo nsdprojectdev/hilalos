@@ -27,6 +27,7 @@ void task_preempt(void);
 void task_reap(void);
 u64 task_get_pid(void);
 task_t *task_find(u64 pid);
+int task_kill(u64 pid);
 int task_send(u64 pid, u64 a, u64 b, u64 c, u64 d);
 int task_recv(u64 *from, u64 *a, u64 *b, u64 *c, u64 *d);
 u64 task_msg_count(u64 pid);

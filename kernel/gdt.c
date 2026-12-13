@@ -1,5 +1,6 @@
 #include "gdt.h"
 #include "pmm.h"
+#include "syscall.h"
 
 u64 gdt[] __attribute__((aligned(16))) = {
     [0] = 0x0000000000000000,              // NULL
@@ -58,28 +59,6 @@ void gdt_init(u64 kernel_rsp0) {
     __asm__ volatile("ltr %%ax" : : "a"(GDT_TSS));
 }
 
-void enter_ring3(void (*entry)(void), u64 user_rsp) {
-    __asm__ volatile(
-        "cli\n"
-        "pushq %4\n"
-        "popq %%rax\n"
-        "mov %%ax, %%ds\n"
-        "mov %%ax, %%es\n"
-        "mov %%ax, %%fs\n"
-        "mov %%ax, %%gs\n"
-        "mov %%ax, %%ss\n"
-        "pushq %0\n"
-        "pushq %1\n"
-        "pushq $0x202\n"
-        "pushq %2\n"
-        "pushq %3\n"
-        "iretq\n"
-        :
-        : "r"((u64)GDT_USERDATA),
-          "r"(user_rsp),
-          "r"((u64)GDT_USER64),
-          "r"((u64)entry),
-          "r"((u64)GDT_DATA)
-        : "rax", "memory"
-    );
+void enter_ring3(void (*entry)(void), u64 user_rsp, u64 arg) {
+    ring3_enter_asm(entry, user_rsp, arg);
 }

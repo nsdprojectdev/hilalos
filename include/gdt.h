@@ -33,6 +33,6 @@ typedef struct {
 } __attribute__((packed)) tss_t;
 
 void gdt_init(u64 kernel_rsp0);
-void enter_ring3(void (*entry)(void), u64 user_rsp);
+void enter_ring3(void (*entry)(void), u64 user_rsp, u64 arg);
 
 #endif

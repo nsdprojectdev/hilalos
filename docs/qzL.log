@@ -1,0 +1,312 @@
+MAPOK mm=03 top=100000
+bceghHilalOS Kernel v0.1-R2 starting...
+Framebuffer: 4244635648 800x600
+ACPI: not found
+Paging: 4GB identity
+PMM: 510 MB free
+Heap: ready
+Drivers: loading...
+[usb] init (UHCI + HID)
+NIC: found 0000000000000000:0000000000000003 v0000000000008086 d000000000000100E m00000000FEB80000
+NICring 0000000000142000
+  [ok]  ata - ATA PIO disk driver
+  [ok]  keyboard - PS/2 keyboard driver
+  [ok]  mouse - PS/2 mouse driver
+  [ok]  usb - USB UHCI controller driver
+  [ok]  nvme - NVMe SSD driver
+  [ok]  nic - E1000 network driver
+Disk: device found
+FAT32: 2 files
+VFS: ready (6 romfs + 2 disk)
+Tasks: init...
+NET: init ip=10.0.2.15 mac=78:56:34:12:CD:AB
+K1 K2 K3 K4 APIC: enabled (LAPIC + I/O APIC)
+CS=0000000000000008
+Starting CLI...
+K5 K6 K7 [PXE] boot from 10.0.2.1:boot.hbo
+[PXE] 10.0.2.1:boot.hbo
+ARP:NR
+ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=1 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=2 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=3 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=4 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=5 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=6 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=7 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=8 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=9 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=10 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=11 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=12 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=13 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=14 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=15 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=16 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=17 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=18 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=19 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=20 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=21 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=22 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=23 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=24 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=25 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=26 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=27 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=28 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=29 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=30 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=31 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=32 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=33 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=34 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=35 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=36 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=37 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=38 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=39 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=40 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=41 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=42 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=43 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=44 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=45 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=46 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=47 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=48 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=49 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=50 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=51 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=52 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=53 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=54 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=55 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=56 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=57 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=58 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=59 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=60 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=61 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=62 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=63 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=64 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=65 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=66 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=67 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=68 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=69 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=70 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=71 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=72 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=73 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=74 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=75 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=76 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=77 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=78 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=79 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=80 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=81 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=82 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=83 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=84 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=85 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=86 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=87 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=88 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=89 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=90 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=91 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=92 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=93 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=94 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=95 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=96 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=97 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=98 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=99 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=100 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=101 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=102 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=103 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=104 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=105 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=106 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=107 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=108 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=109 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=110 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=111 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=112 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=113 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=114 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=115 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=116 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=117 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=118 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=119 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=120 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=121 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=122 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=123 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=124 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=125 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=126 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=127 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=128 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=129 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=130 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=131 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=132 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=133 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=134 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=135 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=136 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=137 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=138 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=139 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=140 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=141 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=142 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=143 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=144 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=145 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=146 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=147 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=148 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=149 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=150 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=151 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=152 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=153 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=154 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=155 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=156 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=157 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=158 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=159 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=160 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=161 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=162 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=163 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=164 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=165 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=166 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=167 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=168 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=169 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=170 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=171 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=172 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=173 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=174 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=175 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=176 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=177 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=178 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=179 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=180 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=181 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=182 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=183 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=184 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=185 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=186 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=187 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=188 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=189 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=190 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=191 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=192 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=193 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=194 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=195 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=196 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=197 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=198 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=199 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=200 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=201 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=202 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=203 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=204 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=205 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=206 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=207 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=208 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=209 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=210 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=211 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=212 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=213 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=214 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=215 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=216 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=217 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=218 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=219 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=220 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=221 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=222 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=223 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=224 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=225 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=226 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=227 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=228 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=229 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=230 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=231 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=232 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=233 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=234 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=235 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=236 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=237 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=238 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=239 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=240 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=241 |ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=242 /ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=243 -ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=244 \ARP:NR
+[PXE] 10.0.2.1:boot.hbo blk=245 |[PXE] done 125076 bytes
+[boot] bit=0000000000500000 magic=00000000414C4948
+[boot] jumping to 0x0000000000100000
+HilalOS Kernel v0.1-R2 starting...
+Framebuffer: 4244635648 800x600
+ACPI: not found
+Paging: 4GB identity map @ 0x300000
+PMM: 510 MB free
+Heap: ready
+Drivers: loading...
+[usb] legacy kept
+NIC: found 0000000000000000:0000000000000003 vend=0000000000008086 dev=000000000000100E mmio=00000000FEB80000
+NIC: ring setup done (RX 16 TX 16 dir buf=pri 0000000000139000
+  [ok]  ata - ATA PIO disk driver
+  [ok]  keyboard - PS/2 keyboard driver
+  [ok]  mouse - PS/2 mouse driver
+  [ok]  usb - USB UHCI controller driver
+  [ok]  nvme - NVMe SSD driver
+  [ok]  nic - E1000 network driver
+Disk: device found
+FAT32: 2 files
+VFS: ready (6 romfs + 2 disk)
+Tasks: init...
+Tasks: ready (PID 1 = CLI)
+NET: init ip=10.0.2.15 mac=78:56:34:12:CD:AB
+NET: stack task running
+GDT: loaded (user segments + TSS)
+Timer: masked until CLI start (no preempt during switch)
+APIC: enabled (LAPIC + I/O APIC)
+CS=0000000000000008
+Starting CLI...
+
+--- HILAL BOOT MANAGER ---
+> 1. HilalOS Shell
+  2. Boot hilalos.sys
+  3. Network Boot (TFTP)
+  4. Diagnostics
+Auto-boot in 5s (any key stops timer)
+

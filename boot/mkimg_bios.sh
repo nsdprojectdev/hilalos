@@ -6,7 +6,7 @@ SIZE_MB=64
 SECTORS=$((SIZE_MB * 1024 * 1024 / 512))
 
 # Partition: FAT32 at LBA 256 (after stage1+stage2+kernel space)
-PART_LBA=256
+PART_LBA=640
 PART_SECTORS=$((SECTORS - PART_LBA))
 
 BOOTDIR="$(dirname "$0")"
@@ -27,8 +27,12 @@ dd if=/tmp/stage1.bin of="$OUT" bs=512 count=1 conv=notrunc 2>/dev/null
 # Write stage2 to sector 1
 dd if=/tmp/stage2.bin of="$OUT" bs=512 seek=1 conv=notrunc 2>/dev/null
 
+# Slot guard: kernel must fit primary slot (287 sectors, backup at 351)
+KSZ=$(stat -c %s $TOPDIR/build/kernel.hbo)
+if [ $KSZ -gt 146944 ]; then echo $"FATAL: kernel.hbo $KSZ bytes exceeds slot"; exit 1; fi
+
 # Write kernel at LBA 64 (loaded by stage2)
-dd if="$TOPDIR/kernel/kernel.hbo" of="$OUT" bs=512 seek=64 conv=notrunc 2>/dev/null
+dd if="$TOPDIR/build/kernel.hbo" of="$OUT" bs=512 seek=64 conv=notrunc 2>/dev/null
 
 # Create FAT32 partition image at PART_LBA
 PART_SIZE_BYTES=$((PART_SECTORS * 512))
@@ -38,7 +42,7 @@ rm -f /tmp/fatpart.img
 mkfs.vfat -F 32 -n "HILALOS" -C /tmp/fatpart.img $PART_SIZE_KB
 
 # Copy files to FAT32 root
-mcopy -i /tmp/fatpart.img "$TOPDIR/kernel/kernel.hbo" ::/hilalos.sys 2>/dev/null || true
+mcopy -i /tmp/fatpart.img "$TOPDIR/build/kernel.hbo" ::/hilalos.sys 2>/dev/null || true
 mcopy -i /tmp/fatpart.img "$TOPDIR/sdk/test/hello.elf" ::/hello.elf 2>/dev/null || true
 
 # Write FAT32 partition to the image at PART_LBA

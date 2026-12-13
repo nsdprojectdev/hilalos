@@ -3,7 +3,7 @@
 
 .extern current
 .extern tick
-.extern pic_eoi
+.extern irq_eoi
 .extern task_sched
 .extern sched_locked
 .extern gdt
@@ -11,6 +11,7 @@
 .extern text_watch_latch
 .extern text_watch_lastgood
 .extern resume_trace
+.extern restore_bad_trace
 
 
 # task_yield_asm - cooperative yield using iretq format
@@ -105,12 +106,12 @@ isr_timer_preempt:
     movq %r10, 144(%rsp)       # iretq frame: RFLAGS
     movq 192(%rsp), %r10       # interrupted RSP = CPU-pushed RSP value (exact)
     movq %r10, 152(%rsp)       # iretq frame: RSP field
-    movq %ss, %r10             # SS = 0x10 (ring 0 data)
+    movq 200(%rsp), %r10       # interrupted SS = CPU-pushed SS (0x2B in ring3)
     movq %r10, 160(%rsp)       # iretq frame: SS field
 
     addq $1, tick(%rip)
     xorl %edi, %edi
-    call pic_eoi
+    call irq_eoi
 
     cmpq $12, tick(%rip)           # trace first 12 preemptions
     ja 2f
@@ -170,6 +171,17 @@ isr_timer_preempt:
 .text
 
 .restore:
+    # resume trace: log what iretq is about to pop. MUST run BEFORE the pops:
+    # a C call here would clobber the task's caller-saved registers (rax,
+    # rcx, rdx, rsi, rdi, r8..r11) that iretq must deliver untouched.
+    # With rsp at frame[0] (15 regs pushed): frame[15] flag @120,
+    # frame[16] RIP @128, frame[19] RSP @152.
+    movq 128(%rsp), %rsi       # frame[16] resume RIP
+    movq 152(%rsp), %rdx       # frame[19] resume RSP field
+    movq 120(%rsp), %rcx       # frame[15] flag: 1=yield frame, 0=preempt frame
+    leaq 128(%rsp), %r8        # frame address (points at frame[16])
+    movq tick(%rip), %rdi
+    call resume_trace
     popq %rax
     popq %rcx
     popq %rdx
@@ -186,17 +198,11 @@ isr_timer_preempt:
     popq %r14
     popq %r15
     addq $8, %rsp              # skip flag; rsp now points at frame[16] RIP
-    # resume trace: log what iretq is about to pop
-    movq 0(%rsp), %rsi         # frame[16] resume RIP
-    movq 24(%rsp), %rdx        # frame[19] resume RSP field
-    movq -8(%rsp), %rcx        # frame[15] flag: 1=yield frame, 0=preempt frame
-    movq %rsp, %r8             # frame address (points at frame[16])
-    movq tick(%rip), %rdi
-    call resume_trace
     iretq
 
 .restore_bad:
     cli
+    call restore_bad_trace
     hlt
 
 .global isr_syscall_entry
@@ -232,7 +238,7 @@ isr_syscall_entry:
     movq %r10, 136(%rsp)       # frame: rflags
     movq 184(%rsp), %r10       # interrupted RSP = CPU-pushed RSP value (exact)
     movq %r10, 144(%rsp)       # frame: user_rsp field
-    movq %ss, %r10             # SS = 0x10 (ring 0 data)
+    movq 192(%rsp), %r10       # interrupted SS = CPU-pushed SS (0x2B in ring3)
     movq %r10, 152(%rsp)       # frame: user_ss field
 
     movq %rsp, %rdi

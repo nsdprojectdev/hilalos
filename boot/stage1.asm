@@ -1,6 +1,8 @@
     BITS 16
     ORG 0x7C00
 
+; HilalOS Legacy BIOS Stage 1 (MBR) - v3 (size-slim)
+; EDD (AH=42h) with CHS fallback. USB-HDD safe. No prompt: straight through.
 start:
     cli
     xor ax, ax
@@ -9,121 +11,191 @@ start:
     mov ss, ax
     mov sp, 0x7C00
     sti
-    mov [boot_drive], dl
+    mov [bootdrv], dl
 
-    ; Load stage2 from LBA 1-32 to 0x10000 via ATA PIO
-    mov ax, 0x1000
-    mov es, ax
-    xor bx, bx
+    ; A20
+    mov ax, 0x2401
+    int 0x15
+    in al, 0x92
+    or al, 2
+    out 0x92, al
 
-    mov cx, 32
-    mov word [lba_lo], 1
+    ; geometry (CHS fallback data)
+    mov dl, [bootdrv]
+    mov ah, 0x08
+    int 0x13
+    xor ax, ax
+    mov al, cl
+    and al, 0x3F
+    mov [spt_w], ax
+    mov al, dh
+    inc ax
+    mov [heads_w], ax
+    cmp word [spt_w], 0
+    jne .gok
+    mov word [spt_w], 63
+    mov word [heads_w], 255
+.gok:
 
-.load_loop:
-    push cx
-    call ata_read_one
+    ; Load stage2: LBA 1, 63 sectors -> 0x10000
+    mov dl, [bootdrv]
+    mov word [lba_w], 1
+    mov word [cnt_w], 63
+    mov dword [buf_lin], 0x10000
+    call load_all
     jc disk_err
-
-    add bx, 512
-    jnc .no_carry
-    mov ax, es
-    add ax, 0x1000
-    mov es, ax
-.no_carry:
-
-    inc word [lba_lo]
-    jnc .no_carry2
-    inc word [lba_hi]
-.no_carry2:
-
-    pop cx
-    loop .load_loop
 
     jmp 0x1000:0x0000
 
-ata_read_one:
-    mov dx, 0x1F7
-.wait_bsy:
-    in al, dx
-    test al, 0x80
-    jnz .wait_bsy
-
-    mov dx, 0x1F6
-    mov al, 0xE0
-    mov ah, byte [lba_hi]
-    and ah, 0x0F
-    or al, ah
-    out dx, al
-
-    mov dx, 0x1F2
-    mov al, 1
-    out dx, al
-
-    mov dx, 0x1F3
-    mov al, byte [lba_lo]
-    out dx, al
-
-    mov dx, 0x1F4
-    mov al, byte [lba_lo + 1]
-    out dx, al
-
-    mov dx, 0x1F5
-    mov al, byte [lba_lo + 2]
-    out dx, al
-
-    mov dx, 0x1F7
-    mov al, 0x20
-    out dx, al
-
-.wait_drq:
-    mov dx, 0x1F7
-    in al, dx
-    test al, 0x80
-    jnz .wait_drq
-    test al, 0x01
-    jnz .err
-    test al, 0x08
-    jz .wait_drq
-
-    mov dx, 0x1F0
+; ---- load_all: read [cnt_w] sectors at LBA [lba_w] to [buf_lin] ----
+; EDD (AH=42h) if available, else CHS (AH=02h). 1 sector/call. CF=1 on fail.
+load_all:
+    mov [chunk], dl
+    mov di, [lba_w]
+    mov si, [cnt_w]
+    ; EDD probe
+    xor ax, ax
+    mov es, ax
+    mov di, 0x5900
+    mov dl, [chunk]
+    mov ah, 0x41
+    mov bx, 0x55AA
+    int 0x13
+    jc .chs
+    cmp bx, 0xAA55
+    jne .chs
+    mov di, [lba_w]
+    mov si, [cnt_w]
+.edd:
+    test si, si
+    jz .done
+    mov byte [0x5900], 16
+    mov byte [0x5901], 0
+    mov word [0x5902], 1
+    mov word [0x5904], 0
+    mov word [0x5906], 0x0700
+    mov eax, edi
+    mov [0x5908], eax
+    mov dword [0x590C], 0
+    mov dl, [chunk]
+    push si
+    mov si, 0x5900
+    mov ax, 0x4200
+    int 0x13
+    pop si
+    jc .fail
+    push si
+    push di
+    mov eax, [buf_lin]
+    mov ebx, eax
+    shr eax, 4
+    mov es, ax
+    and ebx, byte 0x0F
+    mov si, 0x7000
     mov di, bx
     mov cx, 256
-    rep insw
-    clc
-    ret
-
-.err:
+    rep movsw
+    pop di
+    pop si
+    add dword [buf_lin], 512
+    inc di
+    dec si
+    jmp .edd
+.chs:
+    mov di, [lba_w]
+    mov si, [cnt_w]
+.next:
+    test si, si
+    jz .done
+    mov ax, di
+    xor dx, dx
+    div word [spt_w]
+    inc dx
+    mov cx, dx
+    xor dx, dx
+    div word [heads_w]
+    mov dh, dl
+    mov ch, al
+    mov ax, 0x0700
+    mov es, ax
+    xor bx, bx
+    mov dl, [chunk]
+    mov ax, 0x0201
+    int 0x13
+    jc .fail
+    push si
+    push di
+    mov eax, [buf_lin]
+    mov ebx, eax
+    shr eax, 4
+    mov es, ax
+    and ebx, byte 0x0F
+    mov si, 0x7000
+    mov di, bx
+    mov cx, 256
+    rep movsw
+    pop di
+    pop si
+    add dword [buf_lin], 512
+    inc di
+    dec si
+    jmp .next
+.fail:
     stc
+    jmp .out
+.done:
+    clc
+.out:
     ret
 
 disk_err:
-    mov si, msg
-    call print
+    push ax
+    mov al, 'E'
+    mov ah, 0x0E
+    int 0x10
+    pop ax
+    mov al, ah
+    call puthex
+    mov ax, [lba_w]
+    xchg al, ah
+    call puthex
+    mov ax, [lba_w]
+    call puthex
+reboot_key:
     xor ax, ax
     int 0x16
     int 0x19
 
-print:
-    lodsb
-    or al, al
-    jz .d
+puthex:
+    push ax
+    shr al, 4
+    call .d
+    pop ax
+    and al, 0x0F
+.d: cmp al, 10
+    jb .o
+    add al, 7
+.o: add al, '0'
     mov ah, 0x0E
     int 0x10
-    jmp print
-.d: ret
+    ret
 
-msg db "Boot error", 0
-boot_drive db 0
-lba_lo dw 1
-lba_hi dw 0
+bootdrv  db 0
+chunk    db 0
+buf_lin  dd 0
+
+cnt_w    dw 0
+lba_w    dw 0
+spt_w    dw 0
+heads_w  dw 0
 
     times 446 - ($ - $$) db 0
     db 0x80
     db 0x00, 0x02, 0x00
     db 0x0C
     db 0xFF, 0xFF, 0xFF
-    dd 256
-    dd 131072 - 256
+    dd 640
+    dd 131072 - 640
 
     times 512 - 2 - ($ - $$) db 0
     dw 0xAA55
