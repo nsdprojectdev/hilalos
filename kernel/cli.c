@@ -1502,7 +1502,27 @@ static void cmd_hfs(int argc, char **argv) {
         hfs_info();
         return;
     }
-    ser_puts("usage: hfs info|ls\n");
+    if (argc > 1 && argv[1][0] == 'm') {
+        extern int hfs_mkfile(const char *name, const char *data, u32 len);
+        if (argc < 4) { ser_puts("usage: hfs mkfile <name> <text...>\n"); return; }
+        char buf[512];
+        u32 n = 0;
+        for (int ai = 3; ai < argc && n < sizeof(buf) - 1; ai++) {
+            if (ai > 3 && n < sizeof(buf) - 1) buf[n++] = ' ';
+            for (const char *q = argv[ai]; *q && n < sizeof(buf) - 1; q++) buf[n++] = *q;
+        }
+        buf[n] = 0;
+        int rc = hfs_mkfile(argv[2], buf, n);
+        ser_puts(rc == 0 ? "hfs: created\n" : "hfs: mkfile failed\n");
+        return;
+    }
+    if (argc > 1 && argv[1][0] == 'c') {
+        extern int hfs_cat(const char *name);
+        if (argc < 3) { ser_puts("usage: hfs cat <name>\n"); return; }
+        if (hfs_cat(argv[2]) != 0) ser_puts("hfs: cat failed (not found?)\n");
+        return;
+    }
+    ser_puts("usage: hfs info|ls|cat <name>|mkfile <name> <text...>\n");
 }
 
 static void cmd_watchdog(int argc, char **argv) {

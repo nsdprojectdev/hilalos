@@ -65,6 +65,7 @@ int main(int argc, char **argv) {
     uint8_t *bbm = img + block_bitmap_start * HFS_BLOCK_SIZE;
 
     for (uint64_t b = 0; b < data_start; b++) bit_set(bbm, b);
+    bit_set(bbm, data_start); /* root dir block is allocated */
     bit_set(ibm, 0); bit_set(ibm, 1); bit_set(ibm, 2);
 
     uint8_t *itable = img + inode_table_start * HFS_BLOCK_SIZE;
