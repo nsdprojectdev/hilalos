@@ -14,6 +14,10 @@ typedef struct {
 
 void vfs_init(void);
 int  vfs_list(vfs_entry_t *buf, u32 max);
+int  vfs_list_dir(const char *path, vfs_entry_t *buf, u32 max);
+int  vfs_canonical(const char *path, char *out, u32 outsz);
+void vfs_set_cwd(const char *abs_path);
+const char *vfs_get_cwd(void);
 int  vfs_read(const char *name, u8 *buf, u32 offset, u32 size);
 u32  vfs_size(const char *name);
 int  vfs_exists(const char *name);

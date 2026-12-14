@@ -383,7 +383,7 @@ int pkg_store(void) {
     store_ctx_t c;
     c.n = 0;
     for (u32 i = 0; i < sizeof(c); i++) ((u8 *)&c)[i] = 0;
-    if (hfs_readdir(store_cb, &c) < 0) {
+    if (hfs_readdir("", store_cb, &c) < 0) {
         ser_puts("pkg: cannot read HFS\n");
         return -1;
     }

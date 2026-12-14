@@ -172,6 +172,7 @@ static void cmd_mkdir(int argc, char **argv);
 static void cmd_touch(int argc, char **argv);
 static void cmd_write(int argc, char **argv);
 static void cmd_rm(int argc, char **argv);
+static void cmd_rmdir(int argc, char **argv);
 static void cmd_cp(int argc, char **argv);
 static void cmd_mv(int argc, char **argv);
 static void cmd_ls(int argc, char **argv);
@@ -248,6 +249,7 @@ static const struct {
     {"ls","Ls",                      cmd_ls},
     {"mkdir","Mkdir",                cmd_mkdir},
     {"rm","Rm",                     cmd_rm},
+    {"rmdir","Remove empty directory", cmd_rmdir},
     {"cp","Cp",                       cmd_cp},
     {"mv","Mv",                cmd_mv},
     {"cat","Cat",                    cmd_cat},
@@ -864,34 +866,25 @@ static int s_len(const char *a) {
 
 static void cmd_cd(int argc, char **argv) {
     if (argc < 2) { ser_puts(g_cwd); ser_putc('\n'); return; }
-    const char *path = argv[1];
-    if (s_strcmp(path, "/") == 0) {
-        g_cwd[0] = '/'; g_cwd[1] = 0;
+    char canon[160];
+    if (vfs_canonical(argv[1], canon, sizeof(canon)) != 0) {
+        ser_puts("cd: path too long\n");
         return;
     }
-    if (s_strcmp(path, ".") == 0) return;
-    if (s_strcmp(path, "..") == 0) {
-        int len = 0;
-        while (g_cwd[len]) len++;
-        if (len <= 1) { g_cwd[0] = '/'; g_cwd[1] = 0; return; }
-        while (len > 1 && g_cwd[len - 1] != '/') len--;
-        if (len > 1) len--;
-        g_cwd[len] = 0;
+    if (!vfs_is_dir(canon)) {
+        ser_puts("cd: not a directory: ");
+        ser_puts(argv[1]);
+        ser_putc('\n');
         return;
     }
-    if (path[0] == '/') {
-        int i = 1;
-        g_cwd[0] = '/';
-        while (path[i] && i < 255) { g_cwd[i] = path[i]; i++; }
-        g_cwd[i] = 0;
-    } else {
-        int len = 0;
-        while (g_cwd[len]) len++;
-        if (len > 1) { g_cwd[len] = '/'; len++; }
-        int i = 0;
-        while (path[i] && len < 255) { g_cwd[len++] = path[i++]; }
-        g_cwd[len] = 0;
+    if (vfs_access(canon, PERM_EXEC) != 0) {
+        ser_puts("cd: permission denied\n");
+        return;
     }
+    int i = 0;
+    while (canon[i] && i < 255) { g_cwd[i] = canon[i]; i++; }
+    g_cwd[i] = 0;
+    vfs_set_cwd(canon);
 }
 
 static void cmd_disk(int argc, char **argv) {
@@ -937,6 +930,12 @@ static void cmd_rm(int argc, char **argv) {
     if (argc < 2) { ser_puts("use: rm file\n"); return; }
     if (vfs_delete(argv[1]) == 0) ser_puts("ok\n");
     else ser_puts("failed\n");
+}
+
+static void cmd_rmdir(int argc, char **argv) {
+    if (argc < 2) { ser_puts("use: rmdir dir\n"); return; }
+    if (vfs_is_dir(argv[1]) && vfs_delete(argv[1]) == 0) ser_puts("ok\n");
+    else ser_puts("failed (not an empty directory?)\n");
 }
 
 static const char *s_basename(const char *path) {
@@ -1013,9 +1012,11 @@ static void cmd_mv(int argc, char **argv) {
 }
 
 static void cmd_ls(int argc, char **argv) {
+    const char *path = (argc > 1) ? argv[1] : ".";
     vfs_entry_t buf[32];
-    int n = vfs_list(buf, 32);
-    if (n <= 0) { ser_puts("empty\n"); return; }
+    int n = vfs_list_dir(path, buf, 32);
+    if (n < 0) { ser_puts("ls: cannot open directory (permission denied?)\n"); return; }
+    if (n == 0) { ser_puts("empty\n"); return; }
     int dcount = 0, fcount = 0;
     for (int i = 0; i < n; i++) {
         if (buf[i].type == VFS_DIR) {
@@ -1160,13 +1161,68 @@ static int cli_parse_octal(const char *s, u32 *out) {
     return 0;
 }
 
+/* Per-user home directories: /root (0700) and /home/<name> (0700,
+ * owner = the user).  Created lazily while a root session is active;
+ * on the flat pre-tree HFS images they simply appear at the root. */
+static void ensure_dir(const char *path, u32 mode, u32 uid, u32 gid) {
+    if (!vfs_is_dir(path)) vfs_create(path, 1);
+    if (vfs_is_dir(path)) {
+        vfs_chmod(path, mode);
+        vfs_chown(path, uid, gid);
+    }
+}
+
+static void ensure_homes(void) {
+    ensure_dir("/home", 0755, 0, 0);
+    ensure_dir("/root", 0700, 0, 0);
+    int n = security_user_count();
+    for (int i = 0; i < n; i++) {
+        u32 uid = security_user_uid_at(i);
+        if (uid == 0) continue;
+        char home[64];
+        const char *pre = "/home/";
+        const char *nm = security_user_name_at(i);
+        int k = 0;
+        while (pre[k]) { home[k] = pre[k]; k++; }
+        int j = 0;
+        while (nm[j] && k < 60) home[k++] = nm[j++];
+        home[k] = 0;
+        ensure_dir(home, 0700, uid, uid);
+    }
+}
+
+static void goto_home(void) {
+    char home[64];
+    u32 uid = (u32)security_get_uid();
+    int k = 0;
+    if (uid == 0) {
+        const char *r = "/root";
+        while (r[k]) { home[k] = r[k]; k++; }
+    } else {
+        const char *pre = "/home/";
+        const char *nm = security_get_name();
+        while (pre[k]) { home[k] = pre[k]; k++; }
+        int j = 0;
+        while (nm && nm[j] && k < 60) home[k++] = nm[j++];
+    }
+    home[k] = 0;
+    if (vfs_is_dir(home)) {
+        int i = 0;
+        while (home[i] && i < 255) { g_cwd[i] = home[i]; i++; }
+        g_cwd[i] = 0;
+        vfs_set_cwd(home);
+    }
+}
+
 static void cmd_login(int argc, char **argv) {
     if (argc < 3) { ser_puts("use: login <user> <password>\n"); return; }
+    if (security_is_root()) ensure_homes();
     int r = security_login(argv[1], argv[2]);
     if (r == 0) {
         ser_puts("login: "); ser_puts(security_get_name());
         ser_puts(" uid="); ser_dec(security_get_uid());
         ser_putc('\n');
+        goto_home();
     } else if (r == -2) {
         ser_puts("login: wrong password\n");
     } else {
@@ -1175,8 +1231,10 @@ static void cmd_login(int argc, char **argv) {
 }
 
 static void cmd_logout(int argc, char **argv) {
+    if (security_is_root()) ensure_homes();
     security_logout();
     ser_puts("logout: guest session (uid 1001)\n");
+    goto_home();
     (void)argc; (void)argv;
 }
 
@@ -2434,6 +2492,7 @@ void cli_run(void) {
     { extern void net_telem(const char *s); net_telem("C5"); }
     { extern void ser_puts(const char *); ser_puts("K9 "); }
     { extern int sched_locked; sched_locked = 0; }
+    ensure_homes();
     while (1) {
         ser_puts("hilal> ");
         readline(line, MAX_LINE);

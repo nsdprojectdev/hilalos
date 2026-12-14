@@ -100,10 +100,20 @@ int hfs_chmod(const char *name, u32 mode);
 int hfs_chown(const char *name, u32 uid, u32 gid);
 int hfs_unlink(const char *name);
 int hfs_write_file(const char *name, const u8 *data, u32 len);
+int hfs_write_file_mode(const char *path, const u8 *data, u32 len,
+                        u32 mode, u32 uid, u32 gid);
+int hfs_create_file(const char *path, const u8 *data, u32 len,
+                    u32 mode, u32 uid, u32 gid);
+int hfs_create_empty(const char *path, u32 mode, u32 uid, u32 gid);
+int hfs_mkdir(const char *path, u32 mode, u32 uid, u32 gid);
+int hfs_rmdir(const char *path);
+int hfs_rename(const char *oldpath, const char *newpath);
 
-/* Iterate the flat root directory without printing. */
+/* Iterate a directory by path ("" or "/" = root).  The callback
+ * receives a NUL-terminated name (at most HFS_NAME_MAX) and the inode
+ * metadata. */
 typedef void (*hfs_dir_cb_t)(const char *name, u32 type, u64 size,
                              u32 mode, void *ctx);
-int hfs_readdir(hfs_dir_cb_t cb, void *ctx);
+int hfs_readdir(const char *path, hfs_dir_cb_t cb, void *ctx);
 
 #endif
