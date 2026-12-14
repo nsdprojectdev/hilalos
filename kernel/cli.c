@@ -22,6 +22,7 @@ static void cmd_pci(int argc, char **argv);
 #include "gdt.h"
 #include "paging.h"
 #include "acpi.h"
+#include "smp.h"
 #ifndef MINIMAL
 #include "mouse.h"
 #include "nic.h"
@@ -157,6 +158,7 @@ static void cmd_qrdump(int argc, char **argv);
 static void cmd_ps(int argc, char **argv);
 static void cmd_kill(int argc, char **argv);
 static void cmd_exec(int argc, char **argv);
+static void cmd_smp(int argc, char **argv);
 static void cmd_send(int argc, char **argv);
 static void cmd_recv(int argc, char **argv);
 static void cmd_pwd(int argc, char **argv);
@@ -323,6 +325,7 @@ static const struct {
     {"kill",      "Terminate task by PID",             cmd_kill},
     {"exec",      "Spawn a task",                    cmd_exec},
     {"exec3","Exec ELF ring3", cmd_exec},
+    {"smp","SMP CPUs",                 cmd_smp},
     {"send",      "Send IPC message",                cmd_send},
     {"recv",      "Receive IPC message",             cmd_recv},
     {"counter",   "Show task counters",              cmd_counter},
@@ -760,6 +763,21 @@ static void cmd_exec(int argc, char **argv) {
     task_t *t = task_create((void (*)(void))entry);
     if (t) { ser_puts("Task "); ser_dec(t->pid); ser_puts(" spawned\n"); }
     else ser_puts("spawn failed\n");
+}
+
+static void cmd_smp(int argc, char **argv) {
+    if (argc > 1 && argv[1][0] == 'p') {
+        smp_ping();
+        smp_info();
+        return;
+    }
+    if (argc > 1 && argv[1][0] == 'i') {
+        smp_info();
+        return;
+    }
+    int n = smp_start();
+    if (n < 0) ser_puts("smp: not available (APIC/MADT missing)\n");
+    smp_info();
 }
 
 static void cmd_send(int argc, char **argv) {

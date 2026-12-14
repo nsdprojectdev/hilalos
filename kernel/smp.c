@@ -1,0 +1,178 @@
+#include "smp.h"
+#include "acpi.h"
+#include "apic.h"
+#include "idt.h"
+#include "paging.h"
+
+#define SMP_MAX_CPUS   8
+#define AP_TRAMP_BASE  0x90000u   /* below EBDA; SIPI vector 0x90 */
+#define AP_TRAMP_VEC   0x90
+#define SMP_IPI_VEC    0x40
+
+/* C globals read by ap_tramp.S after the mode switches.  The BSP sets
+ * them before each SIPI and waits for the AP to come online. */
+volatile u64 smp_ap_cr3;
+volatile u64 smp_ap_stack;
+volatile u64 smp_ap_cpu;
+
+extern volatile u64 tick;
+extern u8 ap_tramp_start[], ap_tramp_end[];
+extern u64 gdt[];
+
+static u32 cpu_apic_ids[SMP_MAX_CPUS];
+static int cpu_count;
+static int probed;
+static int started;
+static volatile int online[SMP_MAX_CPUS];
+static volatile u64 ipi_count[SMP_MAX_CPUS];
+
+static u8 ap_stacks[SMP_MAX_CPUS][16384] __attribute__((aligned(16)));
+
+extern void ser_puts(const char *s);
+extern void ser_putc(char c);
+extern void ser_dec(u64 v);
+
+static int sum_ok(const u8 *p, u32 len) {
+    u8 sum = 0;
+    for (u32 i = 0; i < len; i++) sum = (u8)(sum + p[i]);
+    return sum == 0;
+}
+
+static void delay_ticks(u32 n) {
+    u64 t0 = tick;
+    u64 guard = 0;
+    while (tick - t0 < n) {
+        __asm__ volatile("pause");
+        if (++guard > 500000000ULL) break;
+    }
+}
+
+/* Parse the ACPI MADT into the CPU APIC-ID list. */
+static int smp_probe(void) {
+    if (probed) return cpu_count;
+    probed = 1;
+    cpu_count = 0;
+    u64 madt = acpi_find_table("APIC");
+    if (!madt || madt >= 0x100000000ULL) return 0;
+    const u8 *p = (const u8 *)(unsigned long long)madt;
+    u32 len = *(const u32 *)(p + 4);
+    if (len < 44 || len > (1u << 20) || !sum_ok(p, len)) return 0;
+
+    for (u32 off = 44; off + 2 <= len; ) {
+        u8 type = p[off];
+        u8 elen = p[off + 1];
+        if (elen < 2 || off + elen > len) break;
+        if (type == 0 && elen >= 8) {          /* processor local APIC */
+            u32 flags = *(const u32 *)(p + off + 4);
+            if ((flags & 1u) && cpu_count < SMP_MAX_CPUS)
+                cpu_apic_ids[cpu_count++] = p[off + 2];
+        }
+        off += elen;
+    }
+    return cpu_count;
+}
+
+__attribute__((interrupt)) static void smp_ipi_isr(void *frame) {
+    (void)frame;
+    u32 id = apic_local_id();
+    for (int i = 0; i < cpu_count; i++)
+        if (cpu_apic_ids[i] == id) ipi_count[i]++;
+    apic_eoi();
+}
+
+__attribute__((interrupt)) static void smp_spurious_isr(void *frame) {
+    (void)frame;
+}
+
+/* First C code on an AP.  Runs on its private 16 KB stack. */
+void ap_entry64(u64 cpu) {
+    idt_init();
+    apic_local_enable();
+    u32 id = apic_local_id();
+    int idx = (int)cpu;
+    if (idx < 0 || idx >= SMP_MAX_CPUS) idx = -1;
+    for (int i = 0; i < cpu_count; i++)
+        if (i == idx || cpu_apic_ids[i] == id) online[i] = 1;
+    for (;;) __asm__ volatile("sti; hlt");
+}
+
+int smp_start(void) {
+    if (started) return smp_online_count();
+    if (!apic_is_enabled()) return -1;
+    if (smp_probe() <= 0) return -1;
+
+    /* Vector 0x40 for IPIs, 0xFF for LAPIC spurious interrupts. */
+    idt_set(SMP_IPI_VEC, (u64)smp_ipi_isr, 0xE, 0);
+    idt_set(0xFF, (u64)smp_spurious_isr, 0xE, 0);
+
+    u32 bsp = apic_local_id();
+    for (int i = 0; i < cpu_count; i++)
+        if (cpu_apic_ids[i] == bsp) online[i] = 1;
+
+    u32 size = (u32)(ap_tramp_end - ap_tramp_start);
+    if (size == 0 || size > 0x1000) return -1;
+    u8 *dst = (u8 *)(unsigned long long)AP_TRAMP_BASE;
+    for (u32 i = 0; i < size; i++) dst[i] = ap_tramp_start[i];
+
+    smp_ap_cr3 = paging_pml4_phys();
+
+    for (int i = 0; i < cpu_count; i++) {
+        if (online[i]) continue;
+        smp_ap_stack = (u64)(ap_stacks[i] + sizeof(ap_stacks[i]));
+        smp_ap_cpu = (u64)i;
+        __asm__ volatile("mfence" ::: "memory");
+        apic_send_init(cpu_apic_ids[i]);
+        delay_ticks(2);                       /* >= 10 ms INIT assert */
+        apic_send_sipi(cpu_apic_ids[i], AP_TRAMP_VEC);
+        delay_ticks(1);
+        apic_send_sipi(cpu_apic_ids[i], AP_TRAMP_VEC);
+        u64 t0 = tick;
+        while (!online[i] && tick - t0 < 50)
+            __asm__ volatile("pause");
+    }
+
+    started = 1;
+    return smp_online_count();
+}
+
+int smp_cpu_count(void) {
+    smp_probe();
+    return cpu_count;
+}
+
+int smp_online_count(void) {
+    int n = 0;
+    for (int i = 0; i < cpu_count; i++)
+        if (online[i]) n++;
+    return n;
+}
+
+void smp_ping(void) {
+    if (!started) return;
+    u32 self = apic_local_id();
+    for (int i = 0; i < cpu_count; i++) {
+        if (!online[i] || cpu_apic_ids[i] == self) continue;
+        apic_send_ipi(cpu_apic_ids[i], SMP_IPI_VEC);
+    }
+}
+
+void smp_info(void) {
+    smp_probe();
+    ser_puts("SMP: cpus=");
+    ser_dec((u64)cpu_count);
+    ser_puts(" online=");
+    ser_dec((u64)smp_online_count());
+    ser_puts(" bsp_apic=");
+    ser_dec(apic_local_id());
+    ser_putc('\n');
+    for (int i = 0; i < cpu_count; i++) {
+        ser_puts("  cpu");
+        ser_dec((u64)i);
+        ser_puts(" apic=");
+        ser_dec(cpu_apic_ids[i]);
+        ser_puts(online[i] ? " online" : " offline");
+        ser_puts(" ipi=");
+        ser_dec(ipi_count[i]);
+        ser_putc('\n');
+    }
+}

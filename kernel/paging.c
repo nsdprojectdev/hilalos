@@ -147,3 +147,7 @@ void paging_init(void) {
 
     __asm__ volatile("mov %0, %%cr3" : : "r"(PML4_ADDR) : "memory");
 }
+
+u64 paging_pml4_phys(void) {
+    return PML4_ADDR;
+}

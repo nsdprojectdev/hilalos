@@ -8,6 +8,7 @@ int acpi_available(void);
 u64 acpi_fadt_phys(void);
 u64 acpi_rsdp_phys(void);
 u64 acpi_dsdt_phys(void);
+u64 acpi_find_table(const char *sig);
 u64 acpi_pm1a_cnt(void);
 u64 acpi_pm1b_cnt(void);
 u8  acpi_slp_typa(void);

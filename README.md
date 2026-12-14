@@ -30,6 +30,9 @@ built from scratch with its own kernel, bootloader, shell, file system and
   POSIX owner/group/other checks on VFS reads, writes and `exec3`, and
   HFS `chmod`/`chown`. Demo accounts are compiled in:
   `root/hilal` (uid 0), `nsd/nsd` (1000), `guest/guest` (1001)
+- **SMP** — ACPI MADT CPU discovery, INIT-SIPI-SIPI AP bring-up with
+  per-CPU stacks/IDT, IPI round-trip via `smp` / `smp ping`
+  (v0.1: APs idle; the scheduler is still single-CPU)
 
 ## Variants
 

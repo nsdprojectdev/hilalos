@@ -16,6 +16,7 @@ $(BUILD):
 OBJS = \
 	entry.o cli.o vgatext.o pmm.o idt.o isr.o isr_preempt.o pic.o apic.o \
 	paging.o kmalloc.o task.o panic.o qr.o gdt.o ring3.o elf.o mm.o \
+	smp.o ap_tramp.o \
 	driver.o security.o resource.o service.o \
 	user_test.o \
 	ata.o ahci.o keyboard.o mouse.o usb.o ehci.o nvme.o nic.o hda.o \

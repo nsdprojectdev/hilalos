@@ -7,6 +7,8 @@ static int ready;
 static u8 *fadt;
 static u64 fadt_phys;
 static u64 rsdp_used;
+static u64 rsdt_used;
+static int rsdt_xsdt;
 static u8 *dsdt;
 static u64 dsdt_phys;
 static u32 pm1a_cnt;
@@ -180,6 +182,8 @@ int acpi_init(void) {
     u64 rsdt = table_addr_from_rsdp(rsdp, &ok);
     if (!ok || !rsdt) return -1;
     int xsdt = sig4((const u8 *)(unsigned long long)rsdt, "XSDT");
+    rsdt_used = rsdt;
+    rsdt_xsdt = xsdt;
     fadt = find_fadt(rsdt, xsdt);
     if (!fadt) return -1;
     fadt_phys = (u64)(unsigned long long)fadt;
@@ -219,6 +223,29 @@ int acpi_available(void) { return ready; }
 u64 acpi_fadt_phys(void) { return fadt_phys; }
 u64 acpi_rsdp_phys(void) { return rsdp_used; }
 u64 acpi_dsdt_phys(void) { return dsdt_phys; }
+
+/* Look up any ACPI table by 4-character signature (e.g. "APIC"). */
+u64 acpi_find_table(const char *sig) {
+    if (!ready && acpi_init() != 0) return 0;
+    if (!rsdt_used || rsdt_used >= 0x100000000ULL) return 0;
+    const u8 *tbl = (const u8 *)(unsigned long long)rsdt_used;
+    u32 len = *(const u32 *)(tbl + 4);
+    if (len < 36 || len > (1u << 20)) return 0;
+    u32 esz = rsdt_xsdt ? 8 : 4;
+    u32 n = (len - 36) / esz;
+    for (u32 i = 0; i < n; i++) {
+        u64 ent = rsdt_xsdt ? *(const u64 *)(tbl + 36 + i * 8)
+                            : *(const u32 *)(tbl + 36 + i * 4);
+        if (ent == 0 || ent >= 0x100000000ULL) continue;
+        const u8 *h = (const u8 *)(unsigned long long)ent;
+        if (!sig4(h, sig)) continue;
+        u32 flen = *(const u32 *)(h + 4);
+        if (flen < 36 || flen > (1u << 20)) continue;
+        if (!sum_ok(h, flen)) continue;
+        return ent;
+    }
+    return 0;
+}
 u64 acpi_pm1a_cnt(void) { return pm1a_cnt; }
 u64 acpi_pm1b_cnt(void) { return pm1b_cnt; }
 u8  acpi_slp_typa(void) { return slp_typa; }
