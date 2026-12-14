@@ -77,6 +77,20 @@ journal, CoW, CRC32C, hibrit klasör).
 21. [ ] **HFS-5: CRC32C checksum** — features biti; okurken doğrula, bozuksa
     "Dosya bozuk" uyarısı.
 
+## Aşama 7: RISC-V Portu (GUI + SMP scheduler sonrası)
+
+22. [ ] **HAL soyutlama + RISC-V (rv64) backend** — önce çekirdekte
+    donanım soyutlama katmanı (paging/trap/context-switch/sürücü
+    arayüzleri) çıkarılıp x86 ona bağlanır; sonra QEMU `virt` +
+    OpenSBI hedefli port: boot (UEFI/SBI yükleme), Sv39 paging,
+    trap/ecall syscall, CLINT/PLIC kesmeleri, 8250 MMIO seri,
+    virtio-blk/net sürücüleri, SBI hart başlatma ile SMP.
+    Taşınanlar: libc/SDK uygulamaları (yeniden derleme), HFS/VFS,
+    IPC, güvenlik, `.hlp` paket formatı. Tahmin: boot eden QEMU
+    portu birkaç hafta, kullanılabilir sistem aylar. Ön şart:
+    Aşama 3.9 (SMP scheduler) ve Aşama 4.11 (GUI framebuffer)
+    tamamlanmış olsun — mimari donmadan ikinci backend açılmaz.
+
 ---
 Not: Her madde tamamlanınca bu dosyada [ ] → [x] yapılır ve
 SEZON.md'ye kısa kanıt notu eklenir.
