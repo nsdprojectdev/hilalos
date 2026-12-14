@@ -359,10 +359,15 @@ int usb_intr_poll(u8 *out, int out_len) {
         if (len > out_len) len = out_len;
         u8 *src = (u8*)(unsigned long long)q->buf_page;
         if (!err && len) for (int j = 0; j < len; j++) out[j] = src[j];
-        T[1] = q->base;
-        q->toggle ^= 1;
+        /* Hardware advanced QH element to TD link (terminate) on
+         * completion: reset element to this TD before reactivating,
+         * and update the token before setting ACTIVE. */
+        { volatile u32 *Q = (volatile u32*)(unsigned long long)q->qh_page;
+          Q[1] = (u32)q->td_page; }
+        if (!err) q->toggle ^= 1; /* flip only on successful DATA */
         T[2] = 0x69 | (q->addr << 8) | (q->ep_num << 15) | (q->toggle << 19)
              | (((q->max_pkt - 1) & 0x7FF) << 21);
+        T[1] = q->base;
         (void)err;
         return err ? -1 : len;
     }
@@ -380,10 +385,12 @@ int usb_intr_poll_addr(int addr, int ep_num, u8 *out, int out_len) {
         if (len > out_len) len = out_len;
         u8 *src = (u8*)(unsigned long long)q->buf_page;
         if (!err && len) for (int j = 0; j < len; j++) out[j] = src[j];
-        T[1] = q->base;
-        q->toggle ^= 1;
+        { volatile u32 *Q = (volatile u32*)(unsigned long long)q->qh_page;
+          Q[1] = (u32)q->td_page; }
+        if (!err) q->toggle ^= 1; /* flip only on successful DATA */
         T[2] = 0x69 | (q->addr << 8) | (q->ep_num << 15) | (q->toggle << 19)
              | (((q->max_pkt - 1) & 0x7FF) << 21);
+        T[1] = q->base;
         return err ? -1 : len;
     }
     return 0;

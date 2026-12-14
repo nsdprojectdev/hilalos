@@ -36,6 +36,7 @@ static volatile u64 ipi_count[SMP_MAX_CPUS];
  * 3=long mode reached, 4=C entry (ap_seen_id valid). */
 static volatile u8 ap_stage[SMP_MAX_CPUS];
 static volatile u32 ap_seen_id[SMP_MAX_CPUS];
+static volatile u32 ap_esr_init;
 
 static u8 ap_stacks[SMP_MAX_CPUS][16384] __attribute__((aligned(16)));
 
@@ -153,14 +154,15 @@ int smp_start(void) {
         smp_ap_stagep = (u64)&ap_stage[i];
         __asm__ volatile("mfence" ::: "memory");
         apic_send_init(cpu_apic_ids[i]);
-        delay_ticks(2);                       /* >= 10 ms INIT assert */
+        delay_ticks(10);                      /* long INIT assert */
         apic_send_init_deassert(cpu_apic_ids[i]);
-        delay_ticks(1);
+        ap_esr_init = apic_esr();
+        delay_ticks(5);
         apic_send_sipi(cpu_apic_ids[i], AP_TRAMP_VEC);
-        delay_ticks(1);
+        delay_ticks(5);
         apic_send_sipi(cpu_apic_ids[i], AP_TRAMP_VEC);
         u64 t0 = tick;
-        while (!online[i] && tick - t0 < 50)
+        while (!online[i] && tick - t0 < 100)
             __asm__ volatile("pause");
     }
 
@@ -248,7 +250,8 @@ void smp_ping(void) {
 void smp_info(void) {
     smp_probe();
     u32 ecx = 0, msr_lo = 0, msr_hi = 0, edx1 = 0, maxleaf = 0, cores = 0, ncidx = 255;
-    __asm__ volatile("cpuid" : "=a"(msr_hi), "=c"(ecx), "=d"(edx1) : "a"(1) : "ebx");
+    u32 l1ebx = 0, l4eax = 0;
+    __asm__ volatile("cpuid" : "=a"(msr_hi), "=b"(l1ebx), "=c"(ecx), "=d"(edx1) : "a"(1));
     __asm__ volatile("rdmsr" : "=a"(msr_lo), "=d"(msr_hi) : "c"(0x1B));
     {
         u32 ml2 = 0, ec2 = 0;
@@ -258,6 +261,10 @@ void smp_info(void) {
             __asm__ volatile("cpuid" : "=c"(ec2) : "a"(0x80000008u) : "ebx", "edx");
             cores = (ec2 & 0xFFu) + 1;
             ncidx = ec2 & 0xFFu;
+        }
+        if (maxleaf >= 4) {
+            u32 dum_ebxx = 0;
+            __asm__ volatile("cpuid" : "=a"(l4eax), "=b"(dum_ebxx) : "a"(4), "c"(0) : "edx");
         }
     }
     ser_puts("SMP: cpus=");
@@ -276,8 +283,14 @@ void smp_info(void) {
     ser_dec(cores);
     ser_puts(" ncid=");
     ser_dec(ncidx);
+    ser_puts(" l4cores=");
+    ser_dec(((l4eax >> 26) & 0x3F) + 1);
+    ser_puts(" maxids=");
+    ser_dec((l1ebx >> 16) & 0xFF);
     ser_puts(" initid=");
-    ser_dec((edx1 >> 24) & 0xFF);
+    ser_dec((edx1 >> 24) & 0xF);
+    ser_puts(" esrI=");
+    ser_hex(ap_esr_init);
     (void)maxleaf;
     ser_putc('\n');
     for (int i = 0; i < cpu_count; i++) {

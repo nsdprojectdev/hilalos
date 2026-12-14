@@ -693,6 +693,13 @@ static void text_gui_start(void) {
     while (1) {
         int mx, my, mb;
         mouse_get_state(&mx, &my, &mb);
+        /* Mouse reports are relative deltas accumulated from an
+         * initial (640,400); clamp to the 1280x800 space before
+         * scaling so the cursor stays on screen. */
+        if (mx < 0) mx = 0;
+        if (mx > 1279) mx = 1279;
+        if (my < 0) my = 0;
+        if (my > 799) my = 799;
         int cx = mx * 80 / 1280;
         int cy = my * 25 / 800;
         if (cx < 0) cx = 0;
@@ -701,9 +708,6 @@ static void text_gui_start(void) {
         if (cy > 24) cy = 24;
         if (cx != last_cx || cy != last_cy) {
             if (last_cx >= 0) g_tga[last_cy * 80 + last_cx] = saved;
-            saved = g_tga[cy * 80 + cx];
-            g_tga[cy * 80 + cx] = (u16)((0x70u << 8) | 0xDB);
-            last_cx = cx; last_cy = cy;
             /* status bar mouse readout */
             for (int x = 34; x < 79; x++) tgui_put(x, 24, ' ', 0x70);
             tgui_text(34, 24, "x=", 0x70);
@@ -716,6 +720,10 @@ static void text_gui_start(void) {
                 while (ri > 0) nb[ni++] = rev[--ri];
                 tgui_text(36, 24, nb, 0x70);
             }
+            /* draw cursor last so the status bar cannot erase it */
+            saved = g_tga[cy * 80 + cx];
+            g_tga[cy * 80 + cx] = (u16)((0x70u << 8) | 0xDB);
+            last_cx = cx; last_cy = cy;
         }
         int lmb = mb & 1;
         if (lmb && !last_mb) {
@@ -742,7 +750,9 @@ static void text_gui_start(void) {
 }
 
 void gui_start(void) {
-    if (gui_fb_setup() < 0) { text_gui_start(); return; }
+    extern int ser_no_vga;
+    ser_no_vga = 1; /* keep background serial chatter off the GUI screen */
+    if (gui_fb_setup() < 0) { text_gui_start(); ser_no_vga = 0; return; }
     {
         extern void ser_puts(const char *);
         extern void ser_hex(u64);
@@ -899,6 +909,7 @@ void gui_start(void) {
             } else if (focus >= 0 && str_eq(g_wins[focus].title, "Calculator")) {                if ((c >= '0' && c <= '9') || c=='+' || c=='-' || c=='*' || c=='/' || c=='=' || c=='C' || c=='c') { calc_press(c=='c'?'C':c); } else if (c=='\n' || c=='\r') { calc_press('='); }            } else if (focus >= 0 && g_wins[focus].text_len < 255) {                if (c >= 0x20 && c <= 0x7E) g_wins[focus].text_buf[g_wins[focus].text_len++] = c;            }        }        }        
         task_yield();
     }
+    ser_no_vga = 0;
 }
 
 /* Render one frame, stream downscaled RGB to nb (10.0.2.1:50003) for remoteshot. */

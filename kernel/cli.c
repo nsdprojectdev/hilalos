@@ -73,7 +73,7 @@ void ser_puts(const char *s) {
     while (*s) ser_putc(*s++);
 }
 
-static char ser_getc(void) {    while (1) {        if (keyboard_hasc()) return keyboard_getc();        if (inb(COM1 + 5) & 1) return inb(COM1); { static u32 hbc = 0; extern void net_telem(const char *s); if (++hbc >= 1000000) { hbc = 0; net_telem("HB"); } }        task_yield();    }}
+static char ser_getc(void) {    while (1) {        if (keyboard_hasc()) { char c = keyboard_getc(); if (c >= 0) return c; }        if (inb(COM1 + 5) & 1) return inb(COM1);        { static u32 hbc = 0; extern void net_telem(const char *s); if (++hbc >= 1000000) { hbc = 0; net_telem("HB"); } }        task_yield();    }}
 
 void ser_hex(u64 v) {
     const char *h = "0123456789ABCDEF";

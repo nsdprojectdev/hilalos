@@ -54,10 +54,16 @@ char keyboard_getc(void) {
     static int e0;
     static int brk;
     static int altgr;
+    /* Cap scancodes consumed per call: a flooding source (e.g. a
+     * USB HID dongle toggling modifiers) must not starve callers
+     * forever inside the prefix machine.  Legit sequences are at
+     * most 3 bytes per key event. */
+    int eaten = 0;
     while (1) {
         while (kbd_head == kbd_tail) { if (inb(0x64) & 1) { u8 sc = inb(0x60); keyboard_isr(sc); break; } task_yield(); }
         u8 sc = kbd_buf[kbd_tail];
         kbd_tail = (kbd_tail + 1) % KBD_BUF_SIZE;
+        if (++eaten > 32) return -1;
         { static int pdbg=0; if(!pdbg){pdbg=1;ser_puts("[P]");} }
         task_yield();
         /* Prefix machine: E0 = extended, F0 = break. */
