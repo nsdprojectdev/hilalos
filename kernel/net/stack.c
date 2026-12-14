@@ -41,6 +41,10 @@ u32 net_ip(void) {
 }
 void net_set_ip(u32 ip) { my_ip = ip; }
 
+static u32 my_dns;
+u32 net_dns_server(void) { return my_dns; }
+void net_set_dns_server(u32 ip) { my_dns = ip; }
+
 
 int net_poll_once(void) {
     u32 len = sizeof(rx_buf);
@@ -88,6 +92,7 @@ void net_init(void) {
     }
     nic_get_mac(0, my_mac);
     my_ip = ip4(192, 168, 1, 150);
+    my_dns = ip4(192, 168, 1, 1);
     {
         extern int config_get(const char *key, char *out, u32 outsz);
         char ipb[32];

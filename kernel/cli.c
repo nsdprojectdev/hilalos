@@ -214,6 +214,7 @@ static void cmd_gui(int argc, char **argv);
 static void cmd_mouse(int argc, char **argv);
 static void cmd_nic(int argc, char **argv);
 static void cmd_ping(int argc, char **argv);
+static void cmd_dns(int argc, char **argv);
 static void cmd_net(int argc, char **argv);
 static void cmd_tcpget(int argc, char **argv);
 static void cmd_tftp(int argc, char **argv);
@@ -290,6 +291,7 @@ static const struct {
     {"mouse","mouse",               cmd_mouse},
     {"nic","NIC",            cmd_nic},
     {"ping","ping",                   cmd_ping},
+    {"dns","Resolve hostname (A)",   cmd_dns},
     {"net","UDP",                  cmd_net},
     {"tcpget","TCP",                     cmd_tcpget},
     {"tftp",       "TFTP get",                  cmd_tftp},
@@ -1399,11 +1401,28 @@ static void cmd_nic(int argc, char **argv) {
 }
 
 #include "pmm.h"
+static void cmd_dns(int argc, char **argv) {
+    if (argc < 2) { ser_puts("use: dns <name> [server-ip]\n"); return; }
+    u32 server = net_dns_server();
+    if (argc >= 3 && ip_pton(argv[2], &server)) { ser_puts("bad server ip\n"); return; }
+    u32 ip;
+    ser_puts(argv[1]); ser_puts(" -> ");
+    if (dns_resolve(argv[1], server, &ip, 300) != 0) { ser_puts("failed\n"); return; }
+    ser_dec((ip >> 24) & 0xFF); ser_putc('.');
+    ser_dec((ip >> 16) & 0xFF); ser_putc('.');
+    ser_dec((ip >> 8) & 0xFF); ser_putc('.');
+    ser_dec(ip & 0xFF); ser_putc('\n');
+}
+
 static void cmd_ping(int argc, char **argv) {
     if (argc < 2) { ser_puts("use: ping ip\n"); return; }
     if (nic_count() == 0) { ser_puts("no NIC\n"); return; }
     u32 ip;
-    if (ip_pton(argv[1], &ip)) { ser_puts("bad ip\n"); return; }
+    if (ip_pton(argv[1], &ip)) {
+        if (dns_resolve(argv[1], net_dns_server(), &ip, 300) != 0) {
+            ser_puts("cannot resolve\n"); return;
+        }
+    }
     ser_puts("ping "); ser_puts(argv[1]); ser_puts(" ... ");
     int r = icmp_ping(ip, 0x1234, 1);
     if (r == 0) ser_puts("ok (echo reply)\n");
@@ -1413,9 +1432,13 @@ static void cmd_ping(int argc, char **argv) {
 
 
 static void cmd_tcpget(int argc, char **argv) {
-    if (argc < 4) { ser_puts("use: tcpget ip port path\n"); return; }
+    if (argc < 4) { ser_puts("use: tcpget ip|host port path\n"); return; }
     u32 ip;
-    if (ip_pton(argv[1], &ip)) { ser_puts("bad ip\n"); return; }
+    if (ip_pton(argv[1], &ip)) {
+        if (dns_resolve(argv[1], net_dns_server(), &ip, 300) != 0) {
+            ser_puts("cannot resolve "); ser_puts(argv[1]); ser_putc('\n'); return;
+        }
+    }
     int port = 0;
     for (char *p = argv[2]; *p; p++) port = port * 10 + (*p - 48);
     if (tcp_connect(ip, (u16)port)) { ser_puts("connect fail\n"); return; }
@@ -1446,7 +1469,7 @@ static void cmd_tcpget(int argc, char **argv) {
 
 static void cmd_net(int argc, char **argv) {
     if (argc < 2) {
-        ser_puts("use: net ip|udp|rx\n");
+        ser_puts("use: net ip|dns|udp|rx\n");
         return;
     }
     if (s_strcmp(argv[1], "ip") == 0) {
@@ -1464,6 +1487,12 @@ static void cmd_net(int argc, char **argv) {
             ser_putc(h[mac[i] & 0xF]);
           } ser_putc('\n'); }
         (void)ip;
+    } else if (s_strcmp(argv[1], "dns") == 0) {
+        if (argc >= 3) {
+            u32 nip; if (ip_pton(argv[2], &nip)==0) { net_set_dns_server(nip); ser_puts("dns server set to "); ser_puts(argv[2]); ser_putc(10); } else ser_puts("bad ip\n"); return;
+        }
+        u32 ip = net_dns_server();
+        ser_puts("dns="); { ser_dec((ip>>24)&0xFF); ser_putc(46); ser_dec((ip>>16)&0xFF); ser_putc(46); ser_dec((ip>>8)&0xFF); ser_putc(46); ser_dec(ip&0xFF); } ser_putc('\n');
     } else if (s_strcmp(argv[1], "udp") == 0) {
         if (argc < 5) { ser_puts("use: net udp ip port data\n"); return; }
         u32 ip;

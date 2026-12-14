@@ -23,6 +23,10 @@ built from scratch with its own kernel, bootloader, shell, file system and
   Intel 82574L NIC (e1000e, init/enumeration)
 - **CLI** — `hilal>` prompt: help, clear, echo, version, cpu, ram, memmap,
   hilalinfo, ps, exec, send/recv, ls, cat, shutdown, reboot, ...
+- **Network** — Ethernet/ARP/IP/ICMP/UDP/TCP client (single-connection,
+  retransmit + ACK tracking), DNS A resolver (`dns` command, hostname
+  aware `ping`/`tcpget`), TFTP, remote CLI and telemetry over UDP,
+  all verified on the TP over the LAN
 - **Services** — service framework with demo/worker tasks
 - **Userland** — freestanding C library (`libc/`), SDK/linker script, static
   ELF apps run from HFS via `exec3`, `brk` + demand-paged `mmap`, `/dev`
