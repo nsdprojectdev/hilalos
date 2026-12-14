@@ -33,6 +33,11 @@ typedef struct {
 
 extern mm_proc_t *user_current;
 
+#define USER_PROC_MAX 4
+int user_proc_slot(mm_proc_t *p);
+mm_proc_t *user_proc_clone(mm_proc_t *parent);
+void user_proc_dispose(mm_proc_t *p);
+
 /* Current program break (heap end) of the active user process. */
 #define user_brk_cur (user_current->brk)
 

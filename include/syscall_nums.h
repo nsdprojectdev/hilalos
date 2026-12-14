@@ -26,6 +26,9 @@
 #define SYS_SHMAT    19
 #define SYS_SHMDT    20
 #define SYS_SHMCTL   21
+#define SYS_FORK     22
+#define SYS_WAIT     23
+#define SYS_EXECVE   24
 
 #define SYS_OPEN_CREAT 1
 

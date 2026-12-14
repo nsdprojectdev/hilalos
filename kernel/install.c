@@ -269,7 +269,7 @@ static int verify_hbo(u32 ksize, u32 expect_ck) {
 
 /* Write MBR (stage1) + stage2 only. Leaves HBO + FAT32 untouched. */
 int install_boot(void) {
-    u8 vrf[512];
+    static u8 vrf[512];
     ser_puts("installboot: MBR...");
     if (write_mbr() != 0) { ser_puts("FAIL\n"); return -1; }
     if (ata_read_sectors(0, 1, vrf) != 0) { ser_puts("verify read fail\n"); return -1; }
@@ -344,7 +344,7 @@ int install_write(void) {
 /* Boot counter (LBA 639 byte 0): stage1 boots backup slot if >= 3.
  * Increment after drivers work; reset once shell is reached. */
 static int bc_rw(u8 *val, int write) {
-    u8 sec[512];
+    static u8 sec[512];
     if (ata_read_sectors(BC_LBA, 1, sec) != 0) return -1;
     if (write) {
         sec[0] = *val;
@@ -386,7 +386,7 @@ static int hddkernel_commit(const u8 *hdr, const u8 *lhdr, const u8 *payload,
                             int from_ram, u32 ksize) {
     if (ksize == 0 || 36u + ksize > HBO_SLOT_SECTORS * 512u) return -1;
     u32 nsec = (36u + ksize + 511u) / 512u;
-    u8 sec[512];
+    static u8 sec[512];
     ser_puts("writ new...");
     for (u32 s = 0; s < nsec; s++) {
         for (u32 i = 0; i < 512; i++) {
@@ -463,7 +463,7 @@ int hddkernel_local(void) {
 /* Returns 0: proceed normal boot (already installed or no disk).
  * Returns 1: fresh install done, halt (reboot to use HDD). */
 int autoinstall_run(void) {
-    u8 sec[512];
+    static u8 sec[512];
     if (ata_read_sectors(BC_LBA, 1, sec) != 0)
         return 0; /* no disk: normal boot */
     if (sec[1] == 0xA5)
@@ -482,7 +482,7 @@ int autoinstall_run(void) {
 #define NETBOOT_CNT_MAGIC 0x48424E43u
 
 u32 hdd_netboot_count_get(void) {
-    u8 sec[512];
+    static u8 sec[512];
     if (ata_read_sectors(NETBOOT_CNT_LBA, 1, sec) != 0) return 0;
     u32 m = (u32)sec[0] | ((u32)sec[1] << 8) | ((u32)sec[2] << 16) | ((u32)sec[3] << 24);
     if (m != NETBOOT_CNT_MAGIC) return 0;
@@ -490,7 +490,7 @@ u32 hdd_netboot_count_get(void) {
 }
 
 void hdd_netboot_count_set(u32 n) {
-    u8 sec[512];
+    static u8 sec[512];
     for (int i = 0; i < 512; i++) sec[i] = 0;
     sec[0] = NETBOOT_CNT_MAGIC & 0xFF; sec[1] = (NETBOOT_CNT_MAGIC >> 8) & 0xFF;
     sec[2] = (NETBOOT_CNT_MAGIC >> 16) & 0xFF; sec[3] = (NETBOOT_CNT_MAGIC >> 24) & 0xFF;

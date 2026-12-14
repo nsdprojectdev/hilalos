@@ -1,6 +1,6 @@
 #include "pmm.h"
 
-#define PMM_BITMAP_ADDR 0x200000ULL
+#define PMM_BITMAP_ADDR 0x200000ULL /* legacy, unused: bitmap is placed dynamically in pmm_init */
 
 static u64 pmm_total_pages;
 static u64 pmm_free_count;
@@ -49,7 +49,16 @@ void pmm_init(bit_table *bit) {
     pmm_total_pages = max_addr / 4096;
     pmm_free_count = 0;
     u64 bitmap_size = (pmm_total_pages + 7) / 8;
-    pmm_bitmap = (u8*)PMM_BITMAP_ADDR;
+    /* Place the bitmap clear of the kernel image+BSS and of the
+     * fixed page tables at 0x300000.  (It used to sit at a fixed
+     * 0x200000, which the growing kernel BSS eventually overran,
+     * silently corrupting globals that landed there.) */
+    extern u8 kernel_bin_end[];
+    u64 kern_end_r = (((u64)kernel_bin_end) + 0xFFFFULL) & ~0xFFFFULL;
+    u64 bitmap_addr = kern_end_r + 0x10000ULL;
+    if (bitmap_addr + bitmap_size > 0x300000ULL)
+        bitmap_addr = 0x306000ULL + 0x10000ULL; /* after fixed tables */
+    pmm_bitmap = (u8*)bitmap_addr;
 
     for (u64 i = 0; i < bitmap_size; i++) pmm_bitmap[i] = 0xFF;
 
@@ -57,8 +66,8 @@ void pmm_init(bit_table *bit) {
     extern u8 kernel_bin_end[]; u64 kernel_end = (u64)kernel_bin_end;
     u64 bit_start = ((u64)bit) & ~0xFFFULL;
     u64 bit_end = (((u64)bit) + 0x1000) & ~0xFFFULL;
-    u64 bitmap_start = PMM_BITMAP_ADDR;
-    u64 bitmap_end = PMM_BITMAP_ADDR + bitmap_size;
+    u64 bitmap_start = bitmap_addr;
+    u64 bitmap_end = bitmap_addr + bitmap_size;
     u64 mmap_start = bit->mmap.addr;
     u64 mmap_end = bit->mmap.addr + bit->mmap.size;
     u64 fb_start = bit->fb.addr;

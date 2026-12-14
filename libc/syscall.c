@@ -51,6 +51,26 @@ int getpid(void) {
     return (int)sc1(SYS_GETPID, 0);
 }
 
+int fork(void) {
+    long r = sc1(SYS_FORK, 0);
+    if (r < 0) { errno = ENOSYS; return -1; }
+    return (int)r;
+}
+
+int wait(int *status) {
+    long r = sc1(SYS_WAIT, 0);
+    if (r < 0) { errno = ECHILD; return -1; }
+    if (status) *status = (int)r;
+    return 2; /* single-child coroutine model: pid is always 2 */
+}
+
+int execve(const char *path, char *const argv[], char *const envp[]) {
+    (void)argv; (void)envp; /* new image starts with arg = 0 */
+    long r = sc1(SYS_EXECVE, (long)path);
+    if (r < 0) { errno = ENOENT; return -1; }
+    return (int)r; /* unreachable on success */
+}
+
 unsigned long gettick(void) {
     return (unsigned long)sc1(SYS_GET_TICK, 0);
 }

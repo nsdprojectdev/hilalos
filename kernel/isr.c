@@ -278,8 +278,39 @@ typedef struct {
     u8 pipe;
 } ufd_ent_t;
 
-static ufd_ent_t main_ufds[UFDS];
-static ufd_ent_t *ufds = main_ufds; /* active process fd table */
+static ufd_ent_t fd_pool[USER_PROC_MAX][UFDS];
+static ufd_ent_t *ufds = fd_pool[0]; /* active process fd table */
+
+/* Coroutine fork state: one suspended parent + one running child.
+ * The parent's syscall frame is saved verbatim; the child resumes
+ * from a copy with rax=0 and, on exit, the parent frame is restored
+ * with rax=child_pid through the normal syscall return path. */
+static mm_proc_t *fork_parent_proc;
+static mm_proc_t *fork_child_proc;
+static syscall_frame_t fork_parent_frame;
+static int fork_active;
+static int fork_child_status;
+static int fork_child_valid;
+
+static void load_cr3(u64 pml4) {
+    __asm__ volatile("movq %0, %%cr3" :: "r"(pml4) : "memory");
+}
+
+/* A child fault exits to the CLI via ring3_exit_asm, abandoning
+ * the suspended parent (the whole process tree is considered dead).
+ * Clean up the dangling fork state before the next program load. */
+void fork_abandon_cleanup(void) {
+    if (!fork_active) return;
+    if (fork_child_proc) user_proc_dispose(fork_child_proc);
+    fork_child_proc = 0;
+    fork_active = 0;
+    fork_child_valid = 0;
+    if (fork_parent_proc) {
+        user_current = fork_parent_proc;
+        ufds = fd_pool[user_proc_slot(user_current)];
+        paging_set_user_pml4(user_current->pml4_phys);
+    }
+}
 
 static int ufd_get(u64 fd) {
     if (fd < 3 || fd >= 3 + UFDS) return -1;
@@ -310,10 +341,28 @@ void isr_syscall_c(syscall_frame_t *frame) {
         extern void net_telem(const char *s); net_telem(_sb);
     }
     switch (frame->rax) {
-        case SYS_EXIT:
+        case SYS_EXIT: {
+            int code = (int)frame->rdi;
+            if (fork_active && user_current == fork_child_proc) {
+                mm_proc_t *child = user_current;
+                int cslot = user_proc_slot(child);
+                fork_child_status = code;
+                fork_child_valid = 1;
+                user_proc_dispose(child);
+                user_current = fork_parent_proc;
+                ufds = fd_pool[user_proc_slot(user_current)];
+                paging_set_user_pml4(user_current->pml4_phys);
+                load_cr3(user_current->pml4_phys);
+                *frame = fork_parent_frame;
+                frame->rax = (u64)(cslot + 1); /* child pid */
+                fork_active = 0;
+                fork_child_proc = 0;
+                break; /* normal return resumes the parent */
+            }
             if (g_ring3_kernel_rsp) ring3_exit_asm();
             __asm__ volatile("cli; hlt");
             break;
+        }
         case SYS_WRITE: {
             u64 fd = frame->rdi, buf = frame->rsi, len = frame->rdx;
             if (len > 4096) len = 4096;
@@ -430,8 +479,85 @@ void isr_syscall_c(syscall_frame_t *frame) {
             else frame->rax = (u64)-1;
             break;
         case SYS_GETPID:
-            frame->rax = 1;
+            frame->rax = (u64)(user_proc_slot(user_current) + 1);
             break;
+        case SYS_FORK: {
+            if (fork_active) { frame->rax = (u64)-1; break; }
+            mm_proc_t *child = user_proc_clone(user_current);
+            if (!child) { frame->rax = (u64)-1; break; }
+            int cslot = user_proc_slot(child);
+            int pslot = user_proc_slot(user_current);
+            if (cslot < 0 || pslot < 0) {
+                user_proc_dispose(child);
+                frame->rax = (u64)-1;
+                break;
+            }
+            for (int i = 0; i < UFDS; i++) fd_pool[cslot][i] = fd_pool[pslot][i];
+            fork_parent_frame = *frame;
+            fork_parent_proc = user_current;
+            fork_child_proc = child;
+            fork_active = 1;
+            user_current = child;
+            ufds = fd_pool[cslot];
+            paging_set_user_pml4(child->pml4_phys);
+            load_cr3(child->pml4_phys);
+            frame->rax = 0; /* child sees fork() == 0 */
+            break;
+        }
+        case SYS_WAIT:
+            if (fork_child_valid) {
+                frame->rax = (u64)(u32)fork_child_status;
+                fork_child_valid = 0;
+            } else {
+                frame->rax = (u64)-1;
+            }
+            break;
+        case SYS_EXECVE: {
+            extern int elf_load_user(const char *path, u64 *entry, u64 *stack);
+            char path[128];
+            if (user_strcpy(path, frame->rdi, sizeof(path)) < 0) {
+                frame->rax = (u64)-1;
+                break;
+            }
+            u64 old_pml4 = user_current->pml4_phys;
+            u64 np = paging_user_pml4_new();
+            if (!np) { frame->rax = (u64)-1; break; }
+            paging_set_user_pml4(np);
+            u64 entry = 0, stack = 0;
+            if (elf_load_user(path, &entry, &stack) < 0) {
+                paging_user_pml4_free(np);
+                paging_set_user_pml4(old_pml4);
+                frame->rax = (u64)-1;
+                break;
+            }
+            /* success: discard the old image (unmap its shm first) */
+            paging_set_user_pml4(old_pml4);
+            for (int i = 0; i < USER_MMAP_MAX; i++) {
+                if (!user_current->regions[i].used || !user_current->regions[i].shm)
+                    continue;
+                for (u64 va = user_current->regions[i].start;
+                     va < user_current->regions[i].end; va += 0x1000)
+                    (void)paging_unmap_page(va);
+            }
+            if (user_current->own_pml4) paging_user_pml4_free(old_pml4);
+            user_current->pml4_phys = np;
+            user_current->own_pml4 = 1;
+            for (int i = 0; i < USER_MMAP_MAX; i++) {
+                user_current->regions[i].used = 0;
+                user_current->regions[i].shm = 0;
+            }
+            user_current->mmap_next = USER_MMAP_BASE;
+            user_current->brk = USER_HEAP_BASE;
+            paging_set_user_pml4(np);
+            load_cr3(np);
+            frame->rip = entry;
+            frame->user_rsp = stack;
+            frame->rax = 0; frame->rcx = 0; frame->rdx = 0; frame->rbx = 0;
+            frame->rbp = 0; frame->rsi = 0; frame->rdi = 0;
+            frame->r8 = 0; frame->r9 = 0; frame->r10 = 0; frame->r11 = 0;
+            frame->r12 = 0; frame->r13 = 0; frame->r14 = 0; frame->r15 = 0;
+            break; /* iret enters the new image; never returns here */
+        }
         case SYS_GET_TICK:
             frame->rax = tick;
             break;

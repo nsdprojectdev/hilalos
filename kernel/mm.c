@@ -4,13 +4,12 @@
 #include "ipc.h"
 #include "syscall.h"
 
-static mm_proc_t main_proc = {
-    .mmap_next = USER_MMAP_BASE,
-    .brk = USER_HEAP_BASE,
-    .pml4_phys = 0x300000ULL, /* master PML4_ADDR (paging.c) */
-    .own_pml4 = 0,
+static mm_proc_t proc_pool[USER_PROC_MAX] = {
+    { .mmap_next = USER_MMAP_BASE, .brk = USER_HEAP_BASE,
+      .pml4_phys = 0x300000ULL, .own_pml4 = 0 }, /* slot 0: master tables */
 };
-mm_proc_t *user_current = &main_proc;
+static int proc_inuse[USER_PROC_MAX] = { 1, 0, 0, 0 };
+mm_proc_t *user_current = &proc_pool[0];
 
 #define mmaps (user_current->regions)
 #define mmap_next (user_current->mmap_next)
@@ -205,4 +204,71 @@ void user_mm_reset(void) {
     }
     mmap_next = USER_MMAP_BASE;
     user_current->brk = USER_HEAP_BASE;
+}
+
+static mm_proc_t *clone_parent_ctx;
+
+static int clone_is_shm(u64 va) {
+    mm_proc_t *p = clone_parent_ctx;
+    for (int i = 0; i < USER_MMAP_MAX; i++)
+        if (p->regions[i].used && p->regions[i].shm &&
+            va >= p->regions[i].start && va < p->regions[i].end)
+            return 1;
+    return 0;
+}
+
+int user_proc_slot(mm_proc_t *p) {
+    for (int i = 0; i < USER_PROC_MAX; i++)
+        if (&proc_pool[i] == p) return i;
+    return -1;
+}
+
+/* Deep-copy a process: address space (shm pages shared), regions,
+ * brk and mmap cursor.  The clone is not activated. */
+mm_proc_t *user_proc_clone(mm_proc_t *parent) {
+    int slot = -1;
+    for (int i = 0; i < USER_PROC_MAX; i++)
+        if (!proc_inuse[i]) { slot = i; break; }
+    if (slot < 0) return 0;
+    clone_parent_ctx = parent;
+    u64 npml4 = paging_user_pml4_clone(parent->pml4_phys, clone_is_shm);
+    clone_parent_ctx = 0;
+    if (!npml4) return 0;
+    mm_proc_t *c = &proc_pool[slot];
+    *c = *parent;
+    c->pml4_phys = npml4;
+    c->own_pml4 = 1;
+    proc_inuse[slot] = 1;
+    return c;
+}
+
+/* Unmap p's shm regions (in its own tables), free its tables and
+ * private data pages, and release the pool slot.  Activation
+ * (user_current/CR3) is the caller's job. */
+void user_proc_dispose(mm_proc_t *p) {
+    if (!p) return;
+    u64 saved = paging_user_pml4();
+    if (p->own_pml4) paging_set_user_pml4(p->pml4_phys);
+    for (int i = 0; i < USER_MMAP_MAX; i++) {
+        if (!p->regions[i].used || !p->regions[i].shm) continue;
+        for (u64 va = p->regions[i].start; va < p->regions[i].end; va += 0x1000)
+            (void)paging_unmap_page(va);
+    }
+    if (p->own_pml4) paging_user_pml4_free(p->pml4_phys);
+    paging_set_user_pml4(saved);
+    p->own_pml4 = 0;
+    p->pml4_phys = 0;
+    p->brk = USER_HEAP_BASE;
+    {
+        mm_proc_t *save = user_current;
+        user_current = p;
+        mmap_next = USER_MMAP_BASE;
+        user_current = save;
+    }
+    for (int i = 0; i < USER_MMAP_MAX; i++) {
+        p->regions[i].used = 0;
+        p->regions[i].shm = 0;
+    }
+    int s = user_proc_slot(p);
+    if (s > 0) proc_inuse[s] = 0;
 }

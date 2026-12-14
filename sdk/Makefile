@@ -6,7 +6,7 @@ LDFLAGS = -nostdlib -static -no-pie -Wl,-T,link.ld -Wl,--build-id=none
 BUILD   = ../build/sdk
 LIBC    = ../build/libc/libc.a
 
-APPS = libctest.elf fstest.elf devtest.elf mmtest.elf ipctest.elf pkgdemo.elf
+APPS = libctest.elf fstest.elf devtest.elf mmtest.elf ipctest.elf pkgdemo.elf forktest.elf
 
 all: $(addprefix $(BUILD)/,$(APPS))
 

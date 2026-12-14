@@ -236,3 +236,62 @@ void paging_user_pml4_free(u64 pml4) {
     }
     pmm_free(pml4);
 }
+
+/* Deep-copy a user PML4 (entry 0 subtree; user VA < 4 GB in our
+ * layout): PD/PT pages are duplicated and user data pages are
+ * copied, except VAs where is_shared(va) is true (shm regions),
+ * whose entries are shared verbatim.  Supervisor identity entries
+ * (split 2 MB pages) are copied verbatim.  On allocation failure
+ * the partial copy is freed and 0 returned. */
+u64 paging_user_pml4_clone(u64 src, int (*is_shared)(u64 va)) {
+    u64 dst = paging_user_pml4_new();
+    if (!dst) return 0;
+    volatile u64 *spml4 = (volatile u64*)src;
+    volatile u64 *dpml4 = (volatile u64*)dst;
+    u64 spdp_phys = spml4[0] & 0xFFFFFFFFFFFFF000ULL;
+    volatile u64 *spdp = (volatile u64*)spdp_phys;
+    volatile u64 *dpdp = (volatile u64*)(dpml4[0] & 0xFFFFFFFFFFFFF000ULL);
+    (void)spdp;
+
+    /* Clone PDP entries 0..3 (VA < 4 GB covers all our user ranges:
+     * ELF at 0x400000, heap/mmap < 0x70000000 in entry 0, stack at
+     * 0x70000000 in entry 1).  Each present PD subtree is cloned;
+     * absent entries keep the fresh identity copies from _new. */
+    for (int pi = 0; pi < 4; pi++) {
+        if (!(spdp[pi] & PAGE_P)) continue;
+        u64 spd_phys = spdp[pi] & 0xFFFFFFFFFFFFF000ULL;
+        volatile u64 *spd = (volatile u64*)spd_phys;
+        u64 dpd_phys = dpdp[pi] & 0xFFFFFFFFFFFFF000ULL;
+        volatile u64 *dpd = (volatile u64*)dpd_phys;
+        for (int j = 0; j < 512; j++) {
+            u64 sde = spd[j];
+            if (!(sde & PAGE_P)) { dpd[j] = 0; continue; }
+            if (sde & PAGE_PS) { dpd[j] = sde; continue; }
+            u64 *spt = (u64*)(sde & 0xFFFFFFFFFFFFF000ULL);
+            u64 dpt_phys = pmm_alloc();
+            if (!dpt_phys) { paging_user_pml4_free(dst); return 0; }
+            volatile u64 *dpt = (volatile u64*)dpt_phys;
+            int fail = 0;
+            for (int k = 0; k < 512; k++) {
+                u64 spte = spt[k];
+                if ((spte & PAGE_P) && (spte & PAGE_US)) {
+                    u64 va = ((u64)pi << 30) | ((u64)j << 21) | ((u64)k << 12);
+                    if (!is_shared || !is_shared(va)) {
+                        u64 np = pmm_alloc();
+                        if (!np) { fail = 1; break; }
+                        u8 *d = (u8*)(unsigned long long)np;
+                        u8 *s = (u8*)(unsigned long long)(spte & 0xFFFFFFFFFFFFF000ULL);
+                        for (int t = 0; t < 4096; t++) d[t] = s[t];
+                        dpt[k] = np | (spte & 0xFFFULL);
+                        continue;
+                    }
+                }
+                dpt[k] = spte;
+            }
+            if (fail) { paging_user_pml4_free(dst); return 0; }
+            dpd[j] = dpt_phys | (sde & 0xFFFULL);
+        }
+    }
+    (void)dpml4;
+    return dst;
+}

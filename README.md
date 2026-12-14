@@ -30,7 +30,8 @@ built from scratch with its own kernel, bootloader, shell, file system and
 - **Services** — service framework with demo/worker tasks
 - **Userland** — freestanding C library (`libc/`), SDK/linker script, static
   ELF apps run from HFS via `exec3`, `brk` + demand-paged `mmap`, `/dev`
-  device nodes, pipes, message queues and shared memory (IPC)
+  device nodes, pipes, message queues and shared memory (IPC), and
+  `fork`/`wait`/`execve` process creation
 - **Power** — ACPI table parsing, `acpi` info and ACPI S5 `poweroff`
   (QEMU-tested; not used on the TP)
 - **Security** — uid/gid console sessions (`login`, `logout`, `whoami`),

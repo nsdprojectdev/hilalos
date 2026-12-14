@@ -237,9 +237,9 @@ start_16:
     mov ds, ax
     pop ax
     push es
-    mov ax, 0x6000
+    mov ax, 0x9000
     mov es, ax
-    mov word [es:0x0000], 0x4B53  ; SK magic for pmode stage
+    mov word [es:0x0000], 0x4B53  ; SK magic for pmode stage (clear of kernel staging at 0x40000..0x7FE00)
     pop es
     VGAMARK 0x0038, 'S'
     ; ---- Validate HBO magic at 0x40000 ("HBO\x01") ----
@@ -474,7 +474,7 @@ pmode_entry:
     mov byte [0xB8F08], '1'
     mov byte [0xB8F09], 0x0F
 
-    cmp word [0x60000], 0x4B53
+    cmp word [0x90000], 0x4B53
     jne .pio_fallback
     mov esi, 0x40000
     mov edi, 0x100000
@@ -555,9 +555,9 @@ lmode_entry:
     mov rsp, 0x70000 - 16
     cld
 %ifdef PXE_EMBED
-    mov dword [0x60004], 0x5245
+    mov dword [0x90004], 0x5245
 %else
-    mov dword [0x60004], 0
+    mov dword [0x90004], 0
 %endif
     mov byte [0xB8F0C], '3'
     mov byte [0xB8F0D], 0x0F

@@ -179,8 +179,8 @@ __attribute__((section(".text._start"))) void _start(bit_table *bit) {
 #pragma GCC diagnostic ignored "-Warray-bounds"
     g_chain_booted = (*(volatile u32 *)(unsigned long long)0x510 == 0x48424F42) ? 1 : 0;
     *(volatile u32 *)(unsigned long long)0x510 = 0;
-    g_pxe_rescue = (*(volatile u32 *)(unsigned long long)0x60004 == 0x5245) ? 1 : 0;
-    *(volatile u32 *)(unsigned long long)0x60004 = 0;
+    g_pxe_rescue = (*(volatile u32 *)(unsigned long long)0x90004 == 0x5245) ? 1 : 0;
+    *(volatile u32 *)(unsigned long long)0x90004 = 0;
     {
         volatile u16 *vgak = (volatile u16 *)(unsigned long long)0xB8000;
         const char *km = "K g=";

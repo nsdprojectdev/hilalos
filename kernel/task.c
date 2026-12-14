@@ -4,7 +4,7 @@
 
 void task_yield_asm(void);
 
-#define STACK_SIZE  16384 /* remote reply path alone needs ~5.3KB (pkt+udp_tx+ip_tx frames) */
+#define STACK_SIZE  32768 /* remote reply path alone needs ~5.3KB (pkt+udp_tx+ip_tx frames) */
 
 task_t *current;
 task_t *ready_head;

@@ -749,10 +749,12 @@ static void cmd_exec(int argc, char **argv) {
         extern void user_fds_reset(void);
         extern void user_mm_reset(void);
         extern u64 user_pml4_phys(void);
+        extern void fork_abandon_cleanup(void);
         u64 e3 = 0, st3 = 0;
         /* A new program gets a clean address space, fd table and IPC
          * namespace.  mm first: it unmaps shm from the old space
          * before ipc_reset frees the segments. */
+        fork_abandon_cleanup();
         user_mm_reset();
         user_fds_reset();
         if (elf_load_user(argv[1], &e3, &st3) < 0) { ser_puts("exec3: elf_load_user failed\n"); return; }
@@ -1666,6 +1668,8 @@ static void cmd_ring3(int argc, char **argv) {
     for (u64 i = 0; i < code_len; i++) dst[i] = src[i];
     u64 user_virt = 0x70000000ULL;
     { extern void user_mm_reset(void); extern void user_fds_reset(void);
+      extern void fork_abandon_cleanup(void);
+      fork_abandon_cleanup();
       user_mm_reset(); user_fds_reset(); }
     paging_map_user_page(user_virt, code_phys);
     paging_map_user_page(user_virt + 0x1000, stack_phys);
@@ -2514,11 +2518,22 @@ void cli_run(void) {
         extern int install_boot(void);
         extern int hddkernel_local(void);
         extern void bootcount_reset(void);
+        /* Hold the scheduler lock across HEAL so no yield/preempt can
+         * switch away mid-install (the yield wrapper respects it),
+         * and mask timer interrupts entirely: HEAL takes ~1s, well
+         * within the watchdog window, and the timer restore path has
+         * a latent corruption when it lands inside install_boot. */
+        extern int sched_locked;
+        int prev_locked = sched_locked;
+        sched_locked = 1;
+        __asm__ volatile("cli");
         if (install_boot() == 0) ser_puts("HEAL bOK\n");
         else ser_puts("HEAL bFAIL\n");
         if (hddkernel_local() == 0) { ser_puts("HEAL hOK\n"); { extern void net_telem(const char *s); net_telem("H1"); } }
         else { ser_puts("HEAL hFAIL\n"); { extern void net_telem(const char *s); net_telem("H0"); } }
         bootcount_reset();
+        __asm__ volatile("sti");
+        sched_locked = prev_locked;
         ser_puts("HEAL done\n");
         { extern void net_telem(const char *s); net_telem("C4"); }
     }

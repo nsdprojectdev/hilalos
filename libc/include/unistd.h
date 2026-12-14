@@ -15,6 +15,9 @@ int     close(int fd);
 off_t   lseek(int fd, off_t off, int whence);
 
 int     getpid(void);
+int     fork(void);
+int     wait(int *status);
+int     execve(const char *path, char *const argv[], char *const envp[]);
 unsigned long gettick(void);
 int     getkey(void);
 int     sleep(unsigned int seconds);
