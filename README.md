@@ -33,6 +33,10 @@ built from scratch with its own kernel, bootloader, shell, file system and
 - **SMP** — ACPI MADT CPU discovery, INIT-SIPI-SIPI AP bring-up with
   per-CPU stacks/IDT, IPI round-trip via `smp` / `smp ping`
   (v0.1: APs idle; the scheduler is still single-CPU)
+- **Packages** — `.hlp` archives built on the host with `tools/mkhlp`
+  and installed with `pkg install|store|list|remove` (root only).
+  Payloads are CRC32C-checked; files land in HFS with the package's
+  modes and are tracked in `PKG.DB`, so installs survive reboots
 
 ## Variants
 

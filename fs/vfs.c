@@ -36,6 +36,24 @@ void vfs_init(void) {
     initialized = 1;
 }
 
+typedef struct {
+    vfs_entry_t *buf;
+    u32 max;
+    u32 n;
+} list_ctx_t;
+
+static void list_hfs_cb(const char *name, u32 type, u64 size, u32 mode, void *ctx) {
+    (void)mode;
+    list_ctx_t *c = (list_ctx_t *)ctx;
+    if (c->n >= c->max) return;
+    for (u32 i = 0; i < c->n; i++)
+        if (s_strcmp(c->buf[i].name, name) == 0) return; /* shadowed */
+    vfs_entry_t *e = &c->buf[c->n++];
+    s_strcpy(e->name, name);
+    e->size = (u32)size;
+    e->type = (type == 2) ? VFS_DIR : VFS_FILE;
+}
+
 int vfs_list(vfs_entry_t *buf, u32 max) {
     if (!initialized) return -1;
     u32 n = 0;
@@ -71,6 +89,12 @@ int vfs_list(vfs_entry_t *buf, u32 max) {
         e->name[4 + k] = 0;
         e->size = 0;
         e->type = VFS_FILE;
+    }
+
+    if (n < max) {
+        list_ctx_t ctx;
+        ctx.buf = buf; ctx.max = max; ctx.n = n;
+        if (hfs_readdir(list_hfs_cb, &ctx) >= 0) n = ctx.n;
     }
     return n;
 }

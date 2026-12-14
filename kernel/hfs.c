@@ -216,6 +216,12 @@ static int bm_set(u64 start, u64 bit) {
     g_work[(bit >> 3) & 4095] |= (u8)(1u << (bit & 7));
     return jwrite(blk, g_work);
 }
+static int bm_clear(u64 start, u64 bit) {
+    u64 blk = start + bit / 32768;
+    if (read_block(blk, g_work) != 0) return -1;
+    g_work[(bit >> 3) & 4095] &= (u8)~(1u << (bit & 7));
+    return jwrite(blk, g_work);
+}
 
 static int write_inode(u64 ino, const hfs_inode_t *in) {
     u64 off = ino * HFS_INODE_SIZE;
@@ -500,5 +506,122 @@ int hfs_read_file(const char *name, u8 *buf, u32 offset, u32 size) {
         }
     }
     return (int)done;
+}
+
+/* Remove a file from the flat root directory, free its data blocks and
+ * its inode, then compact the dirent list (it must stay contiguous). */
+int hfs_unlink(const char *name) {
+    if (!g_mounted && hfs_mount(HFS_BASE_LBA) != 0) return -1;
+    if (!name || name[0] == 0) return -1;
+    u32 nlen = 0;
+    while (name[nlen]) nlen++;
+    if (nlen > HFS_NAME_MAX) return -1;
+
+    hfs_inode_t root;
+    u64 dir_phys;
+    if (root_dir_block(&root, &dir_phys) != 0) return -1;
+
+    int slot = -1;
+    u64 ino = 0;
+    int maxslot = (int)(HFS_BLOCK_SIZE / HFS_DIRENT_SIZE);
+    for (u32 off = 0; off + HFS_DIRENT_SIZE <= HFS_BLOCK_SIZE; off += HFS_DIRENT_SIZE) {
+        hfs_dirent_t de;
+        hfs_copy(&de, g_ls_blk + off, sizeof(de));
+        if (de.inode == 0) break;
+        if (de.name_len != nlen) continue;
+        int eq = 1;
+        for (u32 i = 0; i < nlen; i++) if (de.name[i] != name[i]) eq = 0;
+        if (eq) { slot = (int)(off / HFS_DIRENT_SIZE); ino = de.inode; break; }
+    }
+    if (slot < 0) return -2;
+
+    hfs_inode_t in;
+    if (read_inode(ino, &in) != 0) return -1;
+    if ((in.mode & HFS_MODE_MASK) == HFS_S_IFDIR) return -3;
+
+    for (u32 e = 0; e < in.extent_count; e++) {
+        hfs_extent_t *ex = &in.extents[e];
+        for (u64 b = 0; b < ex->length; b++) {
+            if (bm_clear(g_sb.block_bitmap_start, ex->physical_block + b) != 0)
+                return -1;
+        }
+    }
+    if (bm_clear(g_sb.inode_bitmap_start, ino) != 0) return -1;
+
+    /* Shift later dirents down, then zero the final slot.  g_ls_blk still
+     * holds the root directory block from root_dir_block(). */
+    for (int s = slot; s < maxslot - 1; s++) {
+        hfs_dirent_t nxt;
+        hfs_copy(&nxt, g_ls_blk + (u32)(s + 1) * HFS_DIRENT_SIZE, sizeof(nxt));
+        hfs_copy(g_ls_blk + (u32)s * HFS_DIRENT_SIZE, &nxt, sizeof(nxt));
+        if (nxt.inode == 0) break;
+    }
+    {
+        hfs_dirent_t zero;
+        for (u32 i = 0; i < sizeof(zero); i++) ((u8 *)&zero)[i] = 0;
+        hfs_copy(g_ls_blk + (u32)(maxslot - 1) * HFS_DIRENT_SIZE, &zero, sizeof(zero));
+    }
+    if (jwrite(dir_phys, g_ls_blk) != 0) return -1;
+
+    if (g_sb.free_inodes < g_sb.total_inodes) g_sb.free_inodes++;
+    if (g_sb.free_blocks + in.blocks_allocated <= g_sb.total_blocks)
+        g_sb.free_blocks += in.blocks_allocated;
+    hfs_copy(g_sb_blk, &g_sb, sizeof(g_sb));
+    if (jwrite(1, g_sb_blk) != 0) return -1;
+    return 0;
+}
+
+/* Create or overwrite a file.  HFS is currently the only writable
+ * backend with real metadata, so callers use this for package payloads
+ * and the package database. */
+int hfs_write_file(const char *name, const u8 *data, u32 len) {
+    hfs_inode_t in;
+    if (hfs_find(name, &in, 0) == 0) {
+        if ((in.mode & HFS_MODE_MASK) == HFS_S_IFDIR) return -3;
+        if (hfs_unlink(name) != 0) return -1;
+    }
+    return hfs_mkfile(name, (const char *)data, len);
+}
+
+/* Iterate the flat root directory.  The callback receives a NUL-terminated
+ * name (at most HFS_NAME_MAX) and the inode metadata. */
+int hfs_readdir(hfs_dir_cb_t cb, void *ctx) {
+    if (!cb) return -1;
+    if (!g_mounted && hfs_mount(HFS_BASE_LBA) != 0) return -1;
+    hfs_inode_t root;
+    if (read_inode(g_sb.root_inode, &root) != 0) return -1;
+    if ((root.mode & HFS_MODE_MASK) != HFS_S_IFDIR) return -1;
+    int n = 0;
+    u64 total = root.size;
+    for (u32 e = 0; e < root.extent_count; e++) {
+        hfs_extent_t *ex = &root.extents[e];
+        for (u64 b = 0; b < ex->length; b++) {
+            u64 logical_off = (ex->logical_block + b) * HFS_BLOCK_SIZE;
+            if (logical_off >= total) break;
+            if (read_block(ex->physical_block + b, g_ls_blk) != 0) return -1;
+            u64 block_bytes = total - logical_off;
+            if (block_bytes > HFS_BLOCK_SIZE) block_bytes = HFS_BLOCK_SIZE;
+            for (u64 off = 0; off + HFS_DIRENT_SIZE <= block_bytes; off += HFS_DIRENT_SIZE) {
+                hfs_dirent_t de;
+                hfs_copy(&de, g_ls_blk + off, sizeof(de));
+                if (de.inode == 0) return n;
+                char name[HFS_NAME_MAX + 1];
+                u32 nl = de.name_len;
+                if (nl > HFS_NAME_MAX) nl = HFS_NAME_MAX;
+                for (u32 i = 0; i < nl; i++) name[i] = de.name[i];
+                name[nl] = 0;
+                u64 size = 0;
+                u32 mode = 0;
+                hfs_inode_t fi;
+                if (read_inode(de.inode, &fi) == 0) {
+                    size = fi.size;
+                    mode = fi.mode;
+                }
+                cb(name, de.type, size, mode, ctx);
+                n++;
+            }
+        }
+    }
+    return n;
 }
 

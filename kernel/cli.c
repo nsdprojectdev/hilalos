@@ -23,6 +23,7 @@ static void cmd_pci(int argc, char **argv);
 #include "paging.h"
 #include "acpi.h"
 #include "smp.h"
+#include "hlp.h"
 #ifndef MINIMAL
 #include "mouse.h"
 #include "nic.h"
@@ -159,6 +160,7 @@ static void cmd_ps(int argc, char **argv);
 static void cmd_kill(int argc, char **argv);
 static void cmd_exec(int argc, char **argv);
 static void cmd_smp(int argc, char **argv);
+static void cmd_pkg(int argc, char **argv);
 static void cmd_send(int argc, char **argv);
 static void cmd_recv(int argc, char **argv);
 static void cmd_pwd(int argc, char **argv);
@@ -320,7 +322,7 @@ static const struct {
     {"drivers",   "List loaded drivers",             cmd_drivers},
     {"services",  "List running services",           cmd_help},
     {"update",    "System update",                   cmd_help},
-    {"pkg",       "Package management",              cmd_help},
+    {"pkg",       "Package mgmt: list|store|install|remove", cmd_pkg},
     {"ps",        "List running tasks",              cmd_ps},
     {"kill",      "Terminate task by PID",             cmd_kill},
     {"exec",      "Spawn a task",                    cmd_exec},
@@ -763,6 +765,23 @@ static void cmd_exec(int argc, char **argv) {
     task_t *t = task_create((void (*)(void))entry);
     if (t) { ser_puts("Task "); ser_dec(t->pid); ser_puts(" spawned\n"); }
     else ser_puts("spawn failed\n");
+}
+
+static void cmd_pkg(int argc, char **argv) {
+    if (argc < 2) { pkg_list(); return; }
+    if (argv[1][0] == 'l') { pkg_list(); return; }
+    if (argv[1][0] == 's') { pkg_store(); return; }
+    if (argv[1][0] == 'i') {
+        if (argc < 3) { ser_puts("usage: pkg install <file.hlp>\n"); return; }
+        pkg_install(argv[2]);
+        return;
+    }
+    if (argv[1][0] == 'r') {
+        if (argc < 3) { ser_puts("usage: pkg remove <name>\n"); return; }
+        pkg_remove(argv[2]);
+        return;
+    }
+    ser_puts("usage: pkg [list|store|install <file.hlp>|remove <name>]\n");
 }
 
 static void cmd_smp(int argc, char **argv) {

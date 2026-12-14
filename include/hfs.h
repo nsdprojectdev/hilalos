@@ -98,5 +98,12 @@ int hfs_cat(const char *name);
 int hfs_stat(const char *name, u32 *mode, u32 *uid, u32 *gid);
 int hfs_chmod(const char *name, u32 mode);
 int hfs_chown(const char *name, u32 uid, u32 gid);
+int hfs_unlink(const char *name);
+int hfs_write_file(const char *name, const u8 *data, u32 len);
+
+/* Iterate the flat root directory without printing. */
+typedef void (*hfs_dir_cb_t)(const char *name, u32 type, u64 size,
+                             u32 mode, void *ctx);
+int hfs_readdir(hfs_dir_cb_t cb, void *ctx);
 
 #endif
