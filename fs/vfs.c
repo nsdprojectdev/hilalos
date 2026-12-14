@@ -1,6 +1,7 @@
 #include "vfs.h"
 #include "romfs.h"
 #include "fat32.h"
+#include "hfs.h"
 
 static int initialized;
 
@@ -57,7 +58,11 @@ int vfs_read(const char *name, u8 *buf, u32 offset, u32 size) {
         }
     }
 
-    return fat32_read_file(strip_slash(name), buf, offset, size);
+    {
+        int r = fat32_read_file(strip_slash(name), buf, offset, size);
+        if (r >= 0) return r;
+    }
+    return hfs_read_file(strip_slash(name), buf, offset, size);
 }
 
 u32 vfs_size(const char *name) {
@@ -65,14 +70,19 @@ u32 vfs_size(const char *name) {
         if (s_strcmp(romfs_root.entries[i].name, name) == 0)
             return romfs_root.entries[i].size;
     }
-    return fat32_file_size(strip_slash(name));
+    {
+        u32 sz = fat32_file_size(strip_slash(name));
+        if (sz) return sz;
+    }
+    return hfs_file_size(strip_slash(name));
 }
 
 int vfs_exists(const char *name) {
     for (u32 i = 0; i < romfs_root.count; i++) {
         if (s_strcmp(romfs_root.entries[i].name, name) == 0) return 1;
     }
-    return fat32_exists(strip_slash(name));
+    if (fat32_exists(strip_slash(name))) return 1;
+    return hfs_file_size(strip_slash(name)) != 0;
 }
 
 int vfs_create(const char *name, u8 is_dir) {

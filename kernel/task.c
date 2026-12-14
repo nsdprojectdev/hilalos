@@ -4,7 +4,7 @@
 
 void task_yield_asm(void);
 
-#define STACK_SIZE  4096
+#define STACK_SIZE  16384 /* remote reply path alone needs ~5.3KB (pkt+udp_tx+ip_tx frames) */
 
 task_t *current;
 task_t *ready_head;
@@ -146,7 +146,7 @@ void task_go(void (*entry)(void)) {
     t->msg_head = t->msg_tail = NULL;
 
     if (entry) {
-        u64 sp_addr = pmm_alloc();
+        u64 sp_addr = pmm_alloc_n(STACK_SIZE / 4096);
         if (!sp_addr) { pmm_free((u64)t); return; }
         t->stack_addr = sp_addr;
         u64 *sp = (u64*)(sp_addr + STACK_SIZE);
@@ -180,7 +180,7 @@ task_t *task_create(void (*entry)(void)) {
     task_t *t = (task_t*)pmm_alloc();
     if (!t) { sched_locked = was_locked; return NULL; }
 
-    u64 sp_addr = pmm_alloc();
+    u64 sp_addr = pmm_alloc_n(STACK_SIZE / 4096);
     if (!sp_addr) { pmm_free((u64)t); sched_locked = was_locked; return NULL; }
     t->stack_addr = sp_addr;
 

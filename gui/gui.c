@@ -642,8 +642,107 @@ void gui_shot(void) {
     ser_puts("[gui] frame rendered\n");
 }
 
+/* --- Text-mode GUI fallback (no framebuffer): VGA text windows + mouse cursor --- */
+static volatile u16 *g_tga;
+static void tgui_put(int x, int y, char c, u8 attr) {
+    if (x < 0 || x >= 80 || y < 0 || y >= 25) return;
+    g_tga[y * 80 + x] = (u16)(((u16)attr << 8) | (u8)c);
+}
+static void tgui_text(int x, int y, const char *t, u8 attr) {
+    for (int i = 0; t[i] && x + i < 80; i++) tgui_put(x + i, y, t[i], attr);
+}
+struct tgui_win { int x0, y0, x1, y1; const char *title; };
+static const struct tgui_win g_tgwins[] = {
+    {2, 1, 38, 11, "Terminal"},
+    {42, 1, 77, 11, "Files"},
+    {2, 13, 38, 22, "Settings"},
+    {42, 13, 77, 22, "Calculator"},
+};
+static int g_tg_sel;
+static void tgui_draw_all(void) {
+    for (int i = 0; i < 80 * 25; i++) g_tga[i] = (u16)((0x17u << 8) | ' ');
+    for (unsigned w = 0; w < sizeof(g_tgwins) / sizeof(g_tgwins[0]); w++) {
+        const struct tgui_win *wn = &g_tgwins[w];
+        u8 attr = ((int)w == g_tg_sel) ? 0x70 : 0x1F;
+        for (int x = wn->x0; x <= wn->x1; x++) { tgui_put(x, wn->y0, '-', attr); tgui_put(x, wn->y1, '-', attr); }
+        for (int y = wn->y0; y <= wn->y1; y++) { tgui_put(wn->x0, y, '|', attr); tgui_put(wn->x1, y, '|', attr); }
+        tgui_put(wn->x0, wn->y0, '+', attr); tgui_put(wn->x1, wn->y0, '+', attr);
+        tgui_put(wn->x0, wn->y1, '+', attr); tgui_put(wn->x1, wn->y1, '+', attr);
+        tgui_text(wn->x0 + 2, wn->y0, wn->title, attr);
+    }
+    tgui_text(3, 3, "> hilalOS text gui", 0x1F);
+    tgui_text(3, 4, "mouse + keyboard", 0x1F);
+    tgui_text(43, 3, "hello.elf / README", 0x1F);
+    tgui_text(43, 4, "NOTE.TXT / BIG.BIN", 0x1F);
+    for (int x = 0; x < 80; x++) tgui_put(x, 24, ' ', 0x70);
+    tgui_text(1, 24, "HilalOS | ESC exit | click select", 0x70);
+}
+static void text_gui_start(void) {
+    extern void ser_puts(const char *);
+    extern void ser_dec(u64);
+    extern void mouse_get_state(int *x, int *y, int *b);
+    extern int keyboard_hasc(void);
+    extern char keyboard_getc(void);
+    extern void task_yield(void);
+    g_tga = (volatile u16 *)(unsigned long long)0xB8000;
+    g_tg_sel = 0;
+    ser_puts("[gui] text mode\n");
+    tgui_draw_all();
+    int last_cx = -1, last_cy = -1, last_mb = 0;
+    u16 saved = 0;
+    while (1) {
+        int mx, my, mb;
+        mouse_get_state(&mx, &my, &mb);
+        int cx = mx * 80 / 1280;
+        int cy = my * 25 / 800;
+        if (cx < 0) cx = 0;
+        if (cx > 79) cx = 79;
+        if (cy < 0) cy = 0;
+        if (cy > 24) cy = 24;
+        if (cx != last_cx || cy != last_cy) {
+            if (last_cx >= 0) g_tga[last_cy * 80 + last_cx] = saved;
+            saved = g_tga[cy * 80 + cx];
+            g_tga[cy * 80 + cx] = (u16)((0x70u << 8) | 0xDB);
+            last_cx = cx; last_cy = cy;
+            /* status bar mouse readout */
+            for (int x = 34; x < 79; x++) tgui_put(x, 24, ' ', 0x70);
+            tgui_text(34, 24, "x=", 0x70);
+            /* small int to text at fixed cols via digits */
+            {
+                char nb[16]; int ni = 0; int v = mx;
+                if (v == 0) nb[ni++] = '0';
+                char rev[12]; int ri = 0;
+                while (v > 0 && ri < 11) { rev[ri++] = (char)('0' + (v % 10)); v /= 10; }
+                while (ri > 0) nb[ni++] = rev[--ri];
+                tgui_text(36, 24, nb, 0x70);
+            }
+        }
+        int lmb = mb & 1;
+        if (lmb && !last_mb) {
+            for (unsigned w = 0; w < sizeof(g_tgwins) / sizeof(g_tgwins[0]); w++) {
+                const struct tgui_win *wn = &g_tgwins[w];
+                if (cx >= wn->x0 && cx <= wn->x1 && cy >= wn->y0 && cy <= wn->y1) {
+                    g_tg_sel = (int)w;
+                    tgui_draw_all();
+                    if (last_cx >= 0) { saved = g_tga[last_cy * 80 + last_cx]; g_tga[last_cy * 80 + last_cx] = (u16)((0x70u << 8) | 0xDB); }
+                    break;
+                }
+            }
+        }
+        last_mb = lmb;
+        if (keyboard_hasc()) {
+            char c = keyboard_getc();
+            if (c == 0x1B) break;
+        }
+        task_yield();
+    }
+    if (last_cx >= 0) g_tga[last_cy * 80 + last_cx] = saved;
+    for (int i = 0; i < 80 * 25; i++) g_tga[i] = (u16)((0x07u << 8) | ' ');
+    ser_puts("[gui] text mode exited\n");
+}
+
 void gui_start(void) {
-    if (gui_fb_setup() < 0) return;
+    if (gui_fb_setup() < 0) { text_gui_start(); return; }
     {
         extern void ser_puts(const char *);
         extern void ser_hex(u64);

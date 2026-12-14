@@ -91,6 +91,8 @@ int hfs_mount(u32 base_lba);
 int hfs_info(void);
 int hfs_ls_root(void);
 const hfs_superblock_t *hfs_sb(void);
+u32 hfs_file_size(const char *name);
+int hfs_read_file(const char *name, u8 *buf, u32 offset, u32 size);
 int hfs_mkfile(const char *name, const char *data, u32 len);
 int hfs_cat(const char *name);
 

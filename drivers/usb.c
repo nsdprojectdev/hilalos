@@ -400,6 +400,10 @@ static void walk_hub(uhci_t *u, int hubaddr, int max_addr);
 
 /* ---- USB HID boot keyboard ---- */
 static int hid_kbd_addr = -1, hid_kbd_ep = 1, hid_kbd_max = 8;
+#define HID_KBD_MAX 4
+struct hid_kbd_entry { int addr; int ep; int max; u8 prev[8]; u8 prevmod; };
+static struct hid_kbd_entry hid_kbds[HID_KBD_MAX];
+static int hid_kbd_count;
 static int hid_mouse_addr = -1, hid_mouse_ep = 2, hid_mouse_max = 4;
 static u32 hid_mouse_pkts;
 static u32 hid_mouse_polls;
@@ -408,7 +412,6 @@ u32 usb_mouse_dbg(u32 *pkts, u32 *polls) {
     if (polls) *polls = hid_mouse_polls;
     return (u32)hid_mouse_addr;
 }
-static u8 hid_prev[8];
 static void kbd_put(u8 sc) {
     extern void keyboard_isr(u8 scancode);
     keyboard_isr(sc);
@@ -446,23 +449,23 @@ static u8 hid_map(u8 u) {
         default: return 0;
     }
 }
-static void hid_handle(const u8 *r) {
+static void hid_handle_kbd(int idx, const u8 *r) {
+    struct hid_kbd_entry *kb = &hid_kbds[idx];
     static const u8 modsc[6] = {0x1D, 0x2A, 0x38, 0x1D, 0x2A, 0x38};
     static const u8 modbit[6] = {0, 1, 2, 4, 5, 6};
-    static u8 prevmod = 0;
     int i, k, j;
     for (i = 0; i < 6; i++) {
-        int was = (prevmod >> modbit[i]) & 1;
+        int was = (kb->prevmod >> modbit[i]) & 1;
         int is = (r[0] >> modbit[i]) & 1;
         if (is && !was) kbd_put(modsc[i]);
         if (!is && was) kbd_put(modsc[i] | 0x80);
     }
-    prevmod = r[0];
+    kb->prevmod = r[0];
     for (k = 2; k < 8; k++) {
         u8 cur = r[k];
         int was = 0;
         for (j = 2; j < 8; j++)
-            if (hid_prev[j] == cur && cur) { was = 1; break; }
+            if (kb->prev[j] == cur && cur) { was = 1; break; }
         if (cur && !was) {
             if (cur == 0x4F || cur == 0x50 || cur == 0x51 || cur == 0x52) {
                 u8 ps2 = (cur == 0x4F) ? 0x4D : (cur == 0x50) ? 0x4B :
@@ -477,7 +480,7 @@ static void hid_handle(const u8 *r) {
         }
     }
     for (k = 2; k < 8; k++) {
-        u8 old = hid_prev[k];
+        u8 old = kb->prev[k];
         int still;
         if (!old) continue;
         still = 0;
@@ -496,14 +499,15 @@ static void hid_handle(const u8 *r) {
             }
         }
     }
-    for (k = 0; k < 8; k++) hid_prev[k] = r[k];
+    for (k = 0; k < 8; k++) kb->prev[k] = r[k];
 }
 static void usb_kbd_task(void) {
     u8 rep[16];
+    { static int once; if (!once) { once = 1; ser_puts("[usb] kbd task alive\n"); } }
     for (;;) {
-        if (hid_kbd_addr >= 0) {
-            int n = usb_intr_poll_addr(hid_kbd_addr, hid_kbd_ep, rep, sizeof(rep));
-            if (n >= 8) hid_handle(rep);
+        for (int i = 0; i < hid_kbd_count; i++) {
+            int n = usb_intr_poll_addr(hid_kbds[i].addr, hid_kbds[i].ep, rep, sizeof(rep));
+            if (n >= 8) hid_handle_kbd(i, rep);
         }
         task_yield();
     }
@@ -585,9 +589,22 @@ static void interrogate(uhci_t *u, int addr, int ls, int max_addr) {
                 if (ifclass == 3 && ifproto == 1) {
                     uhci_ctrl(u, addr, ls, 0x21, 0x0B, 0, ifnum, 0, 0);
                     uhci_ctrl(u, addr, ls, 0x21, 0x0A, 0, ifnum, 0, 0);
-                    hid_kbd_addr = addr;
-                    hid_kbd_ep = epaddr & 0x0F;
-                    hid_kbd_max = mps;
+                    {
+                        int dup = 0;
+                        for (int i = 0; i < hid_kbd_count; i++)
+                            if (hid_kbds[i].addr == addr && hid_kbds[i].ep == (epaddr & 0x0F)) dup = 1;
+                        if (!dup && hid_kbd_count < HID_KBD_MAX) {
+                            hid_kbds[hid_kbd_count].addr = addr;
+                            hid_kbds[hid_kbd_count].ep = epaddr & 0x0F;
+                            hid_kbds[hid_kbd_count].max = mps;
+                            hid_kbd_count++;
+                        }
+                        if (hid_kbd_count > 0) {
+                            hid_kbd_addr = hid_kbds[0].addr;
+                            hid_kbd_ep = hid_kbds[0].ep;
+                            hid_kbd_max = hid_kbds[0].max;
+                        }
+                    }
                     ser_puts("[usb] HID keyboard\n");
                 }
             }
@@ -676,7 +693,7 @@ int usb_init(void) {
             interrogate(u, addr, ls, 8);
         }
     }
-    ehci_init();
+    /* EHCI skipped: BAR reads FF on TP and ownership handoff disrupts BIOS KB emulation. */
     usb_hid_start();
     return 0;
 }
@@ -718,8 +735,19 @@ void usb_report(void) {
 }
 
 void usb_hid_start(void) {
-    if (hid_kbd_addr >= 0)
-        task_create(usb_kbd_task);
-    if (hid_mouse_addr >= 0)
-        task_create(usb_mouse_task);
+    static int kbd_started, mouse_started;
+    if (hid_kbd_count > 0 && !kbd_started) {
+        kbd_started = 1;
+        void *t = (void *)task_create(usb_kbd_task);
+        ser_puts("[usb] kbd task=");
+        ser_hex((u64)t);
+        ser_putc('\n');
+    }
+    if (hid_mouse_addr >= 0 && !mouse_started) {
+        mouse_started = 1;
+        void *t = (void *)task_create(usb_mouse_task);
+        ser_puts("[usb] mouse task=");
+        ser_hex((u64)t);
+        ser_putc('\n');
+    }
 }

@@ -394,3 +394,72 @@ int hfs_cat(const char *name) {
     return 0;
 }
 
+/* ---- VFS-facing read helpers (flat root namespace) ---- */
+
+static int hfs_find_inode(const char *name, hfs_inode_t *out) {
+    if (!g_mounted && hfs_mount(HFS_BASE_LBA) != 0) return -1;
+    u32 nlen = 0;
+    while (name[nlen]) nlen++;
+    if (nlen == 0 || nlen > HFS_NAME_MAX) return -1;
+    hfs_inode_t root;
+    u64 dir_phys;
+    if (root_dir_block(&root, &dir_phys) != 0) return -1;
+    for (u32 off = 0; off + HFS_DIRENT_SIZE <= HFS_BLOCK_SIZE; off += HFS_DIRENT_SIZE) {
+        hfs_dirent_t de;
+        hfs_copy(&de, g_ls_blk + off, sizeof(de));
+        if (de.inode == 0) return -1;
+        if (de.name_len != nlen) continue;
+        int eq = 1;
+        for (u32 i = 0; i < nlen; i++) if (de.name[i] != name[i]) eq = 0;
+        if (eq) return read_inode(de.inode, out);
+    }
+    return -1;
+}
+
+u32 hfs_file_size(const char *name) {
+    hfs_inode_t in;
+    if (hfs_find_inode(name, &in) != 0) return 0;
+    if ((in.mode & HFS_MODE_MASK) == HFS_S_IFDIR) return 0;
+    return (u32)in.size;
+}
+
+int hfs_read_file(const char *name, u8 *buf, u32 offset, u32 size) {
+    hfs_inode_t in;
+    if (hfs_find_inode(name, &in) != 0) return -1;
+    if (offset >= in.size) return 0;
+    int crc_on = (g_sb.features & HFS_FEAT_CRC32C) != 0;
+    u32 want = size;
+    u32 avail = (u32)(in.size - offset);
+    if (want > avail) want = avail;
+    u32 done = 0;
+    for (u32 e = 0; e < in.extent_count && done < want; e++) {
+        hfs_extent_t *ex = &in.extents[e];
+        for (u64 b = 0; b < ex->length && done < want; b++) {
+            u64 logical_byte = (ex->logical_block + b) * (crc_on ? 4088u : HFS_BLOCK_SIZE);
+            if (logical_byte + (crc_on ? 4088u : HFS_BLOCK_SIZE) <= offset) continue;
+            if (read_block(ex->physical_block + b, g_blk_a) != 0) return -1;
+            const u8 *src = g_blk_a;
+            u32 src_off = 0;
+            u32 blk_data_len = HFS_BLOCK_SIZE;
+            if (crc_on) {
+                u32 want_crc = (u32)g_blk_a[0] | ((u32)g_blk_a[1] << 8) | ((u32)g_blk_a[2] << 16) | ((u32)g_blk_a[3] << 24);
+                u32 dlen = (u32)g_blk_a[4] | ((u32)g_blk_a[5] << 8) | ((u32)g_blk_a[6] << 16) | ((u32)g_blk_a[7] << 24);
+                if (dlen > 4088) dlen = 4088;
+                if (hfs_crc32c(g_blk_a + 8, dlen) != want_crc) return -10;
+                src = g_blk_a + 8;
+                blk_data_len = dlen;
+            }
+            u64 byte_pos = logical_byte;
+            if (byte_pos + blk_data_len <= offset) continue;
+            if (byte_pos < offset) {
+                src_off = (u32)(offset - byte_pos);
+            }
+            u32 chunk = blk_data_len - src_off;
+            if (chunk > want - done) chunk = want - done;
+            for (u32 i = 0; i < chunk; i++) buf[done + i] = src[src_off + i];
+            done += chunk;
+        }
+    }
+    return (int)done;
+}
+
