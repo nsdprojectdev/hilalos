@@ -17,5 +17,6 @@ const char *devfs_name(int id);
 int devfs_read(int id, u8 *buf, u32 offset, u32 size);
 int devfs_write(int id, const u8 *buf, u32 offset, u32 size);
 u32 devfs_size(int id);
+u32 devfs_mode(int id);
 
 #endif

@@ -26,6 +26,10 @@ built from scratch with its own kernel, bootloader, shell, file system and
   device nodes, pipes, message queues and shared memory (IPC)
 - **Power** — ACPI table parsing, `acpi` info and ACPI S5 `poweroff`
   (QEMU-tested; not used on the TP)
+- **Security** — uid/gid console sessions (`login`, `logout`, `whoami`),
+  POSIX owner/group/other checks on VFS reads, writes and `exec3`, and
+  HFS `chmod`/`chown`. Demo accounts are compiled in:
+  `root/hilal` (uid 0), `nsd/nsd` (1000), `guest/guest` (1001)
 
 ## Variants
 

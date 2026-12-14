@@ -44,6 +44,14 @@ u32 devfs_size(int id) {
     return 0;
 }
 
+/* Device node permissions for the v0.1 security model.  The system
+ * console and keyboard are root-only; the null/zero/random/tty nodes are
+ * world read/write like their Unix counterparts. */
+u32 devfs_mode(int id) {
+    if (id == DEV_CONSOLE || id == DEV_KBD) return 0600;
+    return 0666;
+}
+
 static u32 rng_state;
 
 static u32 dev_random(void) {

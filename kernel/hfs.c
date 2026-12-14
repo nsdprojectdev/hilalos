@@ -396,11 +396,17 @@ int hfs_cat(const char *name) {
 
 /* ---- VFS-facing read helpers (flat root namespace) ---- */
 
-static int hfs_find_inode(const char *name, hfs_inode_t *out) {
+static int hfs_find(const char *name, hfs_inode_t *out, u64 *ino_out) {
     if (!g_mounted && hfs_mount(HFS_BASE_LBA) != 0) return -1;
+    if (!name) return -1;
+    if (name[0] == 0) { /* root directory */
+        if (read_inode(g_sb.root_inode, out) != 0) return -1;
+        if (ino_out) *ino_out = g_sb.root_inode;
+        return 0;
+    }
     u32 nlen = 0;
     while (name[nlen]) nlen++;
-    if (nlen == 0 || nlen > HFS_NAME_MAX) return -1;
+    if (nlen > HFS_NAME_MAX) return -1;
     hfs_inode_t root;
     u64 dir_phys;
     if (root_dir_block(&root, &dir_phys) != 0) return -1;
@@ -411,9 +417,42 @@ static int hfs_find_inode(const char *name, hfs_inode_t *out) {
         if (de.name_len != nlen) continue;
         int eq = 1;
         for (u32 i = 0; i < nlen; i++) if (de.name[i] != name[i]) eq = 0;
-        if (eq) return read_inode(de.inode, out);
+        if (eq) {
+            if (ino_out) *ino_out = de.inode;
+            return read_inode(de.inode, out);
+        }
     }
     return -1;
+}
+
+static int hfs_find_inode(const char *name, hfs_inode_t *out) {
+    return hfs_find(name, out, 0);
+}
+
+int hfs_stat(const char *name, u32 *mode, u32 *uid, u32 *gid) {
+    hfs_inode_t in;
+    if (hfs_find(name, &in, 0) != 0) return -1;
+    if (mode) *mode = in.mode;
+    if (uid) *uid = in.uid;
+    if (gid) *gid = in.gid;
+    return 0;
+}
+
+int hfs_chmod(const char *name, u32 mode) {
+    hfs_inode_t in;
+    u64 ino = 0;
+    if (hfs_find(name, &in, &ino) != 0) return -1;
+    in.mode = (u16)((in.mode & HFS_MODE_MASK) | (mode & 0777u));
+    return write_inode(ino, &in);
+}
+
+int hfs_chown(const char *name, u32 uid, u32 gid) {
+    hfs_inode_t in;
+    u64 ino = 0;
+    if (hfs_find(name, &in, &ino) != 0) return -1;
+    in.uid = uid;
+    in.gid = gid;
+    return write_inode(ino, &in);
 }
 
 u32 hfs_file_size(const char *name) {

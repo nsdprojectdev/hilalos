@@ -199,6 +199,11 @@ static void cmd_vbeinfo(int argc, char **argv);
 static void cmd_service(int argc, char **argv);
 static void cmd_resources(int argc, char **argv);
 static void cmd_whoami(int argc, char **argv);
+static void cmd_login(int argc, char **argv);
+static void cmd_logout(int argc, char **argv);
+static void cmd_users(int argc, char **argv);
+static void cmd_chmod(int argc, char **argv);
+static void cmd_chown(int argc, char **argv);
 #ifndef MINIMAL
 static void cmd_gui(int argc, char **argv);
 static void cmd_mouse(int argc, char **argv);
@@ -269,6 +274,11 @@ static const struct {
     {"service","svc", cmd_service},
     {"resources","res",         cmd_resources},
     {"whoami","who",                   cmd_whoami},
+    {"login","User login",             cmd_login},
+    {"logout","Drop to guest",         cmd_logout},
+    {"users","List users",             cmd_users},
+    {"chmod","Change file mode",       cmd_chmod},
+    {"chown","Change file owner",      cmd_chown},
 #ifndef MINIMAL
     {"gui","GUI",                   cmd_gui},
     {"mouse","mouse",               cmd_mouse},
@@ -719,6 +729,11 @@ static void cmd_exec(int argc, char **argv) {
         ser_puts("use: exec|exec3 path\n");
         return;
     }
+    if (vfs_access(argv[1], PERM_EXEC) != 0) {
+        ser_puts(argv[0][4] == '3' ? "exec3: permission denied\n"
+                                   : "exec: permission denied\n");
+        return;
+    }
     if (argv[0][0] == 'e' && argv[0][4] == '3') {
         extern int elf_load_user(const char *path, u64 *entry, u64 *stack);
         extern void enter_ring3(void (*entry)(void), u64 user_rsp, u64 arg);
@@ -1070,8 +1085,103 @@ static void cmd_resources(int argc, char **argv) {
     (void)argc; (void)argv;
 }
 static void cmd_whoami(int argc, char **argv) {
-    ser_puts("uid: "); ser_dec(security_get_uid()); ser_putc('\n');
+    ser_puts(security_get_name());
+    ser_puts(" uid="); ser_dec(security_get_uid());
+    ser_puts(" gid="); ser_dec(security_get_gid());
+    ser_putc('\n');
     (void)argc; (void)argv;
+}
+
+static void ser_octal(u32 v) {
+    char b[12];
+    int n = 0;
+    if (!v) { ser_putc('0'); return; }
+    while (v && n < 12) { b[n++] = (char)('0' + (v & 7)); v >>= 3; }
+    while (n > 0) ser_putc(b[--n]);
+}
+
+static int cli_parse_dec(const char *s, u32 *out) {
+    if (!s || !*s) return -1;
+    u32 v = 0;
+    for (; *s; s++) {
+        if (*s < '0' || *s > '9') return -1;
+        v = v * 10 + (u32)(*s - '0');
+    }
+    *out = v;
+    return 0;
+}
+
+static int cli_parse_octal(const char *s, u32 *out) {
+    if (!s || !*s) return -1;
+    u32 v = 0;
+    int n = 0;
+    for (; *s; s++, n++) {
+        if (*s < '0' || *s > '7' || n >= 4) return -1;
+        v = (v << 3) | (u32)(*s - '0');
+    }
+    *out = v & 0777u;
+    return 0;
+}
+
+static void cmd_login(int argc, char **argv) {
+    if (argc < 3) { ser_puts("use: login <user> <password>\n"); return; }
+    int r = security_login(argv[1], argv[2]);
+    if (r == 0) {
+        ser_puts("login: "); ser_puts(security_get_name());
+        ser_puts(" uid="); ser_dec(security_get_uid());
+        ser_putc('\n');
+    } else if (r == -2) {
+        ser_puts("login: wrong password\n");
+    } else {
+        ser_puts("login: no such user\n");
+    }
+}
+
+static void cmd_logout(int argc, char **argv) {
+    security_logout();
+    ser_puts("logout: guest session (uid 1001)\n");
+    (void)argc; (void)argv;
+}
+
+static void cmd_users(int argc, char **argv) {
+    int n = security_user_count();
+    for (int i = 0; i < n; i++) {
+        ser_puts(security_user_name_at(i));
+        ser_puts(" uid="); ser_dec(security_user_uid_at(i));
+        ser_puts(" gid="); ser_dec(security_user_gid_at(i));
+        if (security_user_uid_at(i) == security_get_uid()) ser_puts("  *");
+        ser_putc('\n');
+    }
+    (void)argc; (void)argv;
+}
+
+static void cmd_chmod(int argc, char **argv) {
+    if (argc < 3) { ser_puts("use: chmod <octal> <file>\n"); return; }
+    u32 mode;
+    if (cli_parse_octal(argv[1], &mode) != 0) { ser_puts("chmod: bad mode\n"); return; }
+    if (vfs_chmod(argv[2], mode) != 0) {
+        ser_puts("chmod: failed (denied or unsupported fs)\n");
+        return;
+    }
+    ser_puts("chmod: ");
+    ser_puts(argv[2]);
+    ser_puts(" -> 0");
+    ser_octal(mode);
+    ser_putc('\n');
+}
+
+static void cmd_chown(int argc, char **argv) {
+    if (argc < 4) { ser_puts("use: chown <uid> <gid> <file>\n"); return; }
+    u32 uid, gid;
+    if (cli_parse_dec(argv[1], &uid) != 0 || cli_parse_dec(argv[2], &gid) != 0) {
+        ser_puts("chown: bad uid/gid\n");
+        return;
+    }
+    if (vfs_chown(argv[3], uid, gid) != 0) {
+        ser_puts("chown: failed (root only, HFS only)\n");
+        return;
+    }
+    ser_puts("chown: ok\n");
 }
 
 #ifndef MINIMAL
@@ -1547,6 +1657,7 @@ static void cmd_hfs(int argc, char **argv) {
     }
     if (argc > 1 && argv[1][0] == 'm') {
         extern int hfs_mkfile(const char *name, const char *data, u32 len);
+        if (!security_is_root()) { ser_puts("hfs: mkfile requires root\n"); return; }
         if (argc < 4) { ser_puts("usage: hfs mkfile <name> <text...>\n"); return; }
         char buf[512];
         u32 n = 0;
@@ -1562,6 +1673,7 @@ static void cmd_hfs(int argc, char **argv) {
     if (argc > 1 && argv[1][0] == 'c') {
         extern int hfs_cat(const char *name);
         if (argc < 3) { ser_puts("usage: hfs cat <name>\n"); return; }
+        if (vfs_access(argv[2], PERM_READ) != 0) { ser_puts("hfs: permission denied\n"); return; }
         if (hfs_cat(argv[2]) != 0) ser_puts("hfs: cat failed (not found?)\n");
         return;
     }

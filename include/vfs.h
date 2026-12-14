@@ -22,5 +22,8 @@ int  vfs_delete(const char *name);
 int  vfs_write(const char *name, const u8 *buf, u32 offset, u32 size);
 int  vfs_rename(const char *oldname, const char *newname);
 int  vfs_is_dir(const char *name);
+int  vfs_access(const char *name, int req);
+int  vfs_chmod(const char *name, u32 mode);
+int  vfs_chown(const char *name, u32 uid, u32 gid);
 
 #endif

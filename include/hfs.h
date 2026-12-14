@@ -95,5 +95,8 @@ u32 hfs_file_size(const char *name);
 int hfs_read_file(const char *name, u8 *buf, u32 offset, u32 size);
 int hfs_mkfile(const char *name, const char *data, u32 len);
 int hfs_cat(const char *name);
+int hfs_stat(const char *name, u32 *mode, u32 *uid, u32 *gid);
+int hfs_chmod(const char *name, u32 mode);
+int hfs_chown(const char *name, u32 uid, u32 gid);
 
 #endif

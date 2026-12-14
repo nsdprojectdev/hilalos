@@ -3,6 +3,7 @@
 #include "fat32.h"
 #include "hfs.h"
 #include "devfs.h"
+#include "security.h"
 
 static int initialized;
 
@@ -79,7 +80,60 @@ static const char *strip_slash(const char *name) {
     return name;
 }
 
+/* Resolve mode/owner for the flat namespace.  ROMFS and FAT32 have no
+ * on-disk credentials, so they are root-owned with conventional modes;
+ * HFS stores real uid/gid/mode. */
+static int vfs_meta(const char *name, u32 *mode, u32 *uid, u32 *gid) {
+    if (!name) return -1;
+    const char *n = name;
+    if (n[0] == '/' && n[1] == 0) n++;
+    if (n[0] == 0) { /* flat root: new files go to FAT32 */
+        *mode = 0755; *uid = 0; *gid = 0;
+        return 0;
+    }
+    int d = devfs_match(n);
+    if (d >= 0) {
+        *mode = devfs_mode(d); *uid = 0; *gid = 0;
+        return 0;
+    }
+    if (is_dev_dir(n)) {
+        *mode = 0755; *uid = 0; *gid = 0;
+        return 0;
+    }
+    if (s_strcmp(n, ".") == 0) {
+        *mode = 0755; *uid = 0; *gid = 0;
+        return 0;
+    }
+    for (u32 i = 0; i < romfs_root.count; i++) {
+        if (s_strcmp(romfs_root.entries[i].name, n) == 0) {
+            *mode = 0644; *uid = 0; *gid = 0;
+            return 0;
+        }
+    }
+    const char *stripped = strip_slash(n);
+    for (u32 i = 0; i < fat32_fs.count; i++) {
+        if (s_strcmp(fat32_fs.files[i].name, stripped) == 0) {
+            *mode = fat32_fs.files[i].is_dir ? 0755 : 0644;
+            *uid = 0; *gid = 0;
+            return 0;
+        }
+    }
+    u32 m, u, g;
+    if (hfs_stat(stripped, &m, &u, &g) == 0) {
+        *mode = m; *uid = u; *gid = g;
+        return 0;
+    }
+    return -1;
+}
+
+int vfs_access(const char *name, int req) {
+    u32 mode, uid, gid;
+    if (vfs_meta(name, &mode, &uid, &gid) != 0) return 0; /* let open/read decide */
+    return security_mode_check(uid, gid, mode, req);
+}
+
 int vfs_read(const char *name, u8 *buf, u32 offset, u32 size) {
+    if (vfs_access(name, PERM_READ) != 0) return -1;
     int d = devfs_match(name);
     if (d >= 0) return devfs_read(d, buf, offset, size);
 
@@ -128,11 +182,13 @@ int vfs_exists(const char *name) {
 
 int vfs_create(const char *name, u8 is_dir) {
     if (is_under_dev(name)) return -1;
+    if (vfs_access("/", PERM_WRITE) != 0) return -1;
     return fat32_create(strip_slash(name), is_dir);
 }
 
 int vfs_delete(const char *name) {
     if (is_under_dev(name)) return -1;
+    if (vfs_access("/", PERM_WRITE) != 0) return -1;
     for (u32 i = 0; i < romfs_root.count; i++) {
         if (s_strcmp(romfs_root.entries[i].name, name) == 0) return -1;
     }
@@ -140,6 +196,7 @@ int vfs_delete(const char *name) {
 }
 
 int vfs_write(const char *name, const u8 *buf, u32 offset, u32 size) {
+    if (vfs_access(name, PERM_WRITE) != 0) return -1;
     int d = devfs_match(name);
     if (d >= 0) return devfs_write(d, buf, offset, size);
     for (u32 i = 0; i < romfs_root.count; i++) {
@@ -150,10 +207,33 @@ int vfs_write(const char *name, const u8 *buf, u32 offset, u32 size) {
 
 int vfs_rename(const char *oldname, const char *newname) {
     if (is_under_dev(oldname) || is_under_dev(newname)) return -1;
+    if (vfs_access("/", PERM_WRITE) != 0) return -1;
     for (u32 i = 0; i < romfs_root.count; i++) {
         if (s_strcmp(romfs_root.entries[i].name, oldname) == 0) return -1;
     }
     return fat32_rename(strip_slash(oldname), strip_slash(newname));
+}
+
+int vfs_chmod(const char *name, u32 mode) {
+    if (!name || is_under_dev(name) || devfs_match(name) >= 0) return -1;
+    u32 cmode, cuid, cgid;
+    if (vfs_meta(name, &cmode, &cuid, &cgid) != 0) return -1;
+    if (!security_is_root() && security_get_uid() != cuid) return -1;
+    for (u32 i = 0; i < romfs_root.count; i++) {
+        if (s_strcmp(romfs_root.entries[i].name, name) == 0) return -1;
+    }
+    if (fat32_exists(strip_slash(name))) return -1; /* no metadata on FAT */
+    return hfs_chmod(strip_slash(name), mode);
+}
+
+int vfs_chown(const char *name, u32 uid, u32 gid) {
+    if (!security_is_root()) return -1;
+    if (!name || is_under_dev(name) || devfs_match(name) >= 0) return -1;
+    for (u32 i = 0; i < romfs_root.count; i++) {
+        if (s_strcmp(romfs_root.entries[i].name, name) == 0) return -1;
+    }
+    if (fat32_exists(strip_slash(name))) return -1;
+    return hfs_chown(strip_slash(name), uid, gid);
 }
 
 int vfs_is_dir(const char *name) {
