@@ -1,4 +1,6 @@
 #include "pmm.h"
+#include "lowmem.h"
+#include "panic.h"
 
 #define PMM_BITMAP_ADDR 0x200000ULL /* legacy, unused: bitmap is placed dynamically in pmm_init */
 
@@ -96,9 +98,34 @@ void pmm_init(bit_table *bit) {
     mark_range(bit_start, bit_end, 1);
     mark_range(kernel_start, kernel_end, 1);
     mark_range(0x300000, 0x306000, 1);
+    /* Reserve the fixed low-memory pages (see lowmem.h) so the
+     * allocator can never hand them to a driver or stack. */
+    mark_range(LOWMEM_SMP_TRAMPOLINE_ADDR, LOWMEM_SMP_TRAMPOLINE_ADDR + 0x1000, 1);
+    mark_range(LOWMEM_STAGE2_MAGIC_ADDR, LOWMEM_STAGE2_MAGIC_ADDR + 0x1000, 1);
     mark_range(bitmap_start, bitmap_end, 1);
     mark_range(mmap_start, mmap_end, 1);
     mark_range(fb_start, fb_end, 1);
+
+    /* Boot-time low-memory layout verification (lowmem.h): fixed
+     * ranges must be disjoint, and the stage2 SK magic must be
+     * where stage2.asm put it (guards asm/C constant drift). */
+    {
+        u64 ranges[6][2] = {
+            { LOWMEM_KERNEL_STAGING_BASE, LOWMEM_KERNEL_STAGING_END },
+            { LOWMEM_SMP_TRAMPOLINE_ADDR, LOWMEM_SMP_TRAMPOLINE_ADDR + 0x1000 },
+            { LOWMEM_STAGE2_MAGIC_ADDR, LOWMEM_STAGE2_MAGIC_ADDR + 0x1000 },
+            { LOWMEM_PAGE_TABLES_BASE, LOWMEM_PAGE_TABLES_END },
+            { bitmap_addr, bitmap_addr + bitmap_size },
+            { kernel_start, kernel_end },
+        };
+        for (int i = 0; i < 6; i++)
+            for (int j = i + 1; j < 6; j++)
+                if (ranges[i][0] < ranges[j][1] && ranges[j][0] < ranges[i][1])
+                    panic("lowmem overlap");
+        if (*(volatile u16 *)(unsigned long long)LOWMEM_STAGE2_MAGIC_ADDR !=
+            (u16)LOWMEM_STAGE2_MAGIC_WORD)
+            panic("stage2 magic missing");
+    }
 }
 
 u64 pmm_alloc(void) {

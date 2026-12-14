@@ -237,7 +237,7 @@ start_16:
     mov ds, ax
     pop ax
     push es
-    mov ax, 0x9000
+    mov ax, 0x9000  ; LOWMEM_STAGE2_MAGIC_ADDR (include/lowmem.h)
     mov es, ax
     mov word [es:0x0000], 0x4B53  ; SK magic for pmode stage (clear of kernel staging at 0x40000..0x7FE00)
     pop es

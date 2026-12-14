@@ -1,12 +1,13 @@
 #include "smp.h"
 #include "acpi.h"
+#include "lowmem.h"
 #include "apic.h"
 #include "idt.h"
 #include "paging.h"
 
 #define SMP_MAX_CPUS   8
-#define AP_TRAMP_BASE  0x90000u   /* below EBDA; SIPI vector 0x90 */
-#define AP_TRAMP_VEC   0x90
+#define AP_TRAMP_BASE  LOWMEM_SMP_TRAMPOLINE_ADDR
+#define AP_TRAMP_VEC   LOWMEM_SMP_TRAMPOLINE_VEC
 #define SMP_IPI_VEC    0x40
 
 /* C globals read by ap_tramp.S after the mode switches.  The BSP sets
