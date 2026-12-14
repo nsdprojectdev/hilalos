@@ -2,19 +2,7 @@
 #define SYSCALL_H
 
 #include "hilalos.h"
-
-#define SYS_EXIT     0
-#define SYS_WRITE    1
-#define SYS_GET_TICK 2
-#define SYS_READ     3
-#define SYS_OPEN     4
-#define SYS_CLOSE    5
-#define SYS_SEEK     6
-#define SYS_SLEEP    7
-#define SYS_GETKEY   8
-#define SYS_GETPID   9
-
-#define SYS_OPEN_CREAT 1
+#include "syscall_nums.h"
 
 typedef struct {
     u64 rax, rcx, rdx, rbx, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15;

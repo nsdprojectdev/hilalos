@@ -29,6 +29,8 @@ static u64 pt_phys_for_virt(u64 virt) {
         if (!pt_addr) return 0;
         u64 *pt = (u64*)pt_addr;
         u64 base = pde & 0xFFFFFFE00000ULL;
+        /* Identity pages stay supervisor-only; user pages are installed
+         * explicitly by paging_map_user_page(). */
         for (int i = 0; i < 512; i++)
             pt[i] = (base + i * 0x1000ULL) | (pde & (PAGE_P | PAGE_RW | 0x100));
         pd[pd_idx] = pt_addr | PAGE_P | PAGE_RW | PAGE_US;
@@ -54,14 +56,41 @@ int paging_map_user_page(u64 virt, u64 phys) {
     return 0;
 }
 
-void paging_unmap_page(u64 virt) {
+u64 paging_user_phys(u64 virt) {
+    u64 pml4_i = (virt >> 39) & 0x1FF;
+    u64 pdp_i  = (virt >> 30) & 0x1FF;
+    u64 pd_i   = (virt >> 21) & 0x1FF;
+    u64 pt_i   = (virt >> 12) & 0x1FF;
+    volatile u64 *pml4 = (u64*)PML4_ADDR;
+    u64 pml4e = pml4[pml4_i];
+    if (!(pml4e & PAGE_P) || !(pml4e & PAGE_US)) return 0;
+    volatile u64 *pdp = (u64*)(pml4e & 0xFFFFFFFFFFFFF000ULL);
+    u64 pdpe = pdp[pdp_i];
+    if (!(pdpe & PAGE_P) || !(pdpe & PAGE_US)) return 0;
+    volatile u64 *pd = (u64*)(pdpe & 0xFFFFFFFFFFFFF000ULL);
+    u64 pde = pd[pd_i];
+    if (!(pde & PAGE_P) || !(pde & PAGE_US)) return 0;
+    if (pde & PAGE_PS) {
+        u64 base = pde & 0xFFFFFFFFFFE00000ULL;
+        return base + (virt & 0x1FFFFFULL);
+    }
+    volatile u64 *pt = (u64*)(pde & 0xFFFFFFFFFFFFF000ULL);
+    u64 pte = pt[pt_i];
+    if (!(pte & PAGE_P) || !(pte & PAGE_US)) return 0;
+    return pte & 0xFFFFFFFFFFFFF000ULL;
+}
+
+u64 paging_unmap_page(u64 virt) {
     u64 pt_idx = (virt >> 12) & 0x1FF;
     u64 pt_addr = pt_phys_for_virt(virt);
-    if (!pt_addr) return;
+    if (!pt_addr) return 0;
 
     u64 *pt = (u64*)pt_addr;
+    u64 old = pt[pt_idx];
     pt[pt_idx] = 0;
     __asm__ volatile("invlpg (%0)" : : "r"(virt) : "memory");
+    if ((old & PAGE_P) && !(old & PAGE_PS)) return old & 0xFFFFFFFFFFFFF000ULL;
+    return 0;
 }
 
 void paging_map_mmio_uc(u64 phys) {

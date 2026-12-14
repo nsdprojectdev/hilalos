@@ -1,0 +1,24 @@
+CC      = x86_64-linux-gnu-gcc
+CFLAGS  = -ffreestanding -nostdlib -nostdinc -fno-pic -fno-stack-protector \
+          -mno-red-zone -fno-asynchronous-unwind-tables -Os -Wall -Werror \
+          -I../libc/include -I../include
+LDFLAGS = -nostdlib -static -no-pie -Wl,-T,link.ld -Wl,--build-id=none
+BUILD   = ../build/sdk
+LIBC    = ../build/libc/libc.a
+
+APPS = libctest.elf fstest.elf devtest.elf mmtest.elf
+
+all: $(addprefix $(BUILD)/,$(APPS))
+
+$(BUILD):
+	mkdir -p $@
+
+$(LIBC):
+	$(MAKE) -C ../libc
+
+$(BUILD)/%.elf: apps/%.c $(LIBC) link.ld | $(BUILD)
+	$(CC) $(CFLAGS) $(LDFLAGS) $< $(LIBC) -o $@
+	@x86_64-linux-gnu-readelf -h $@ | grep -E "Type|Entry"
+
+clean:
+	rm -rf $(BUILD)

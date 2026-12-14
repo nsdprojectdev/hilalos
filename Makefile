@@ -5,7 +5,7 @@ ASMFLAGS64 = -f win64
 CFLAGS     = -ffreestanding -mno-red-zone -m64 -O2
 LDFLAGS    = -nostdlib -e EfiMain --subsystem 10
 
-.PHONY: all tools kernel boot image clean
+.PHONY: all tools kernel boot libc sdk image clean
 
 all: tools kernel boot
 
@@ -17,6 +17,12 @@ kernel:
 
 boot:
 	$(MAKE) -C boot
+
+libc:
+	$(MAKE) -C libc
+
+sdk: libc
+	$(MAKE) -C sdk
 
 image: all
 	./tools/mkimg.sh hilalos.img

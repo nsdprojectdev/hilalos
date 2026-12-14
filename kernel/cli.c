@@ -21,6 +21,7 @@ static void cmd_pci(int argc, char **argv);
 #include "elf.h"
 #include "gdt.h"
 #include "paging.h"
+#include "acpi.h"
 #ifndef MINIMAL
 #include "mouse.h"
 #include "nic.h"
@@ -143,6 +144,8 @@ static void cmd_bitinfo(int argc, char **argv);
 static void cmd_kernel(int argc, char **argv);
 static void cmd_reboot(int argc, char **argv);
 static void cmd_shutdown(int argc, char **argv);
+static void cmd_acpi(int argc, char **argv);
+static void cmd_poweroff(int argc, char **argv);
 static void cmd_free(int argc, char **argv);
 static void cmd_alloc(int argc, char **argv);
 static void cmd_drivers(int argc, char **argv);
@@ -294,6 +297,8 @@ static const struct {
     {"alloc",     "Alloc mem",         cmd_alloc},
     {"reboot",    "Reboot",                   cmd_reboot},
     {"shutdown",  "Shutdown",                 cmd_shutdown},
+    {"acpi",      "ACPI info",                cmd_acpi},
+    {"poweroff",  "ACPI power off",           cmd_poweroff},
     {"quit",      "Shutdown",           cmd_shutdown},
     {"exit",      "Shutdown",           cmd_shutdown},
     {"hilalinfo","info",      cmd_hilalinfo},
@@ -660,6 +665,26 @@ static void cmd_shutdown(int argc, char **argv) {
     ser_puts("Shutting down...\n");
     __asm__ __volatile__("cli");
     for (;;) { __asm__ __volatile__("hlt"); }
+}
+
+static void cmd_acpi(int argc, char **argv) {
+    (void)argc; (void)argv;
+    if (acpi_init() != 0) { ser_puts("ACPI: FADT not found\n"); return; }
+    ser_puts("ACPI FADT="); ser_hex(acpi_fadt_phys());
+    ser_puts(" RSDP="); ser_hex(acpi_rsdp_phys());
+    ser_puts(" DSDT="); ser_hex(acpi_dsdt_phys());
+    ser_puts("\nACPI PM1a="); ser_hex(acpi_pm1a_cnt());
+    ser_puts(" PM1b="); ser_hex(acpi_pm1b_cnt());
+    ser_puts(" SLP_TYPa="); ser_hex(acpi_slp_typa());
+    ser_puts(" SLP_TYPb="); ser_hex(acpi_slp_typb());
+    ser_putc('\n');
+}
+
+static void cmd_poweroff(int argc, char **argv) {
+    (void)argc; (void)argv;
+    if (acpi_init() != 0) { ser_puts("ACPI poweroff unavailable\n"); return; }
+    ser_puts("ACPI poweroff...\n");
+    acpi_poweroff();
 }
 
 static void ps_cb(u64 pid, int state, void *ctx) {

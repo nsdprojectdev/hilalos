@@ -15,11 +15,11 @@ $(BUILD):
 
 OBJS = \
 	entry.o cli.o vgatext.o pmm.o idt.o isr.o isr_preempt.o pic.o apic.o \
-	paging.o kmalloc.o task.o panic.o qr.o gdt.o ring3.o elf.o \
+	paging.o kmalloc.o task.o panic.o qr.o gdt.o ring3.o elf.o mm.o \
 	driver.o security.o resource.o service.o \
 	user_test.o \
 	ata.o ahci.o keyboard.o mouse.o usb.o ehci.o nvme.o nic.o hda.o \
-	fat32.o romfs.o vfs.o part.o gui.o trace.o watchdog.o hfs.o \
+	fat32.o romfs.o vfs.o devfs.o part.o gui.o trace.o watchdog.o hfs.o acpi.o \
 	ethernet.o arp.o ip.o icmp.o udp.o tftp.o tcp.o stack.o remote.o \
 	bootmenu.o hbo_stub.o snap.o fbcon.o \
 	install.o stage1_blob.o stage2_blob.o

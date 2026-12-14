@@ -1,0 +1,24 @@
+ENTRY(_start)
+SECTIONS
+{
+    . = 0x400000;
+    .text : ALIGN(16) {
+        *(.text.start)
+        *(.text*)
+    }
+    .rodata : ALIGN(16) {
+        *(.rodata*)
+    }
+    .data : ALIGN(16) {
+        *(.data*)
+    }
+    .bss : ALIGN(16) {
+        *(COMMON)
+        *(.bss*)
+    }
+    /DISCARD/ : {
+        *(.eh_frame*)
+        *(.comment)
+        *(.note*)
+    }
+}

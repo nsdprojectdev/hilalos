@@ -2,8 +2,24 @@
 #include "romfs.h"
 #include "fat32.h"
 #include "hfs.h"
+#include "devfs.h"
 
 static int initialized;
+
+static int is_dev_dir(const char *name) {
+    if (!name) return 0;
+    if (name[0] == '/') name++;
+    if (name[0] != 'd' || name[1] != 'e' || name[2] != 'v') return 0;
+    if (name[3] == 0) return 1;
+    return name[3] == '/' && name[4] == 0;
+}
+
+static int is_under_dev(const char *name) {
+    if (!name) return 0;
+    if (name[0] == '/') name++;
+    return name[0] == 'd' && name[1] == 'e' && name[2] == 'v' &&
+           (name[3] == '/' || name[3] == 0);
+}
 
 static int s_strcmp(const char *a, const char *b) {
     while (*a && *b && *a == *b) { a++; b++; }
@@ -38,6 +54,23 @@ int vfs_list(vfs_entry_t *buf, u32 max) {
         e->type = fat32_fs.files[i].is_dir ? VFS_DIR : VFS_FILE;
         n++;
     }
+
+    if (n < max) {
+        vfs_entry_t *e = &buf[n++];
+        s_strcpy(e->name, "dev");
+        e->size = 0;
+        e->type = VFS_DIR;
+    }
+    for (int d = 0; d < DEV_COUNT && n < max; d++) {
+        vfs_entry_t *e = &buf[n++];
+        e->name[0] = 'd'; e->name[1] = 'e'; e->name[2] = 'v'; e->name[3] = '/';
+        const char *dn = devfs_name(d);
+        u32 k = 0;
+        while (dn[k] && k < 59) { e->name[4 + k] = dn[k]; k++; }
+        e->name[4 + k] = 0;
+        e->size = 0;
+        e->type = VFS_FILE;
+    }
     return n;
 }
 
@@ -47,6 +80,9 @@ static const char *strip_slash(const char *name) {
 }
 
 int vfs_read(const char *name, u8 *buf, u32 offset, u32 size) {
+    int d = devfs_match(name);
+    if (d >= 0) return devfs_read(d, buf, offset, size);
+
     for (u32 i = 0; i < romfs_root.count; i++) {
         if (s_strcmp(romfs_root.entries[i].name, name) == 0) {
             const romfs_entry *e = &romfs_root.entries[i];
@@ -66,6 +102,9 @@ int vfs_read(const char *name, u8 *buf, u32 offset, u32 size) {
 }
 
 u32 vfs_size(const char *name) {
+    int d = devfs_match(name);
+    if (d >= 0) return devfs_size(d);
+
     for (u32 i = 0; i < romfs_root.count; i++) {
         if (s_strcmp(romfs_root.entries[i].name, name) == 0)
             return romfs_root.entries[i].size;
@@ -78,6 +117,8 @@ u32 vfs_size(const char *name) {
 }
 
 int vfs_exists(const char *name) {
+    if (devfs_match(name) >= 0) return 1;
+    if (is_dev_dir(name)) return 1;
     for (u32 i = 0; i < romfs_root.count; i++) {
         if (s_strcmp(romfs_root.entries[i].name, name) == 0) return 1;
     }
@@ -86,10 +127,12 @@ int vfs_exists(const char *name) {
 }
 
 int vfs_create(const char *name, u8 is_dir) {
+    if (is_under_dev(name)) return -1;
     return fat32_create(strip_slash(name), is_dir);
 }
 
 int vfs_delete(const char *name) {
+    if (is_under_dev(name)) return -1;
     for (u32 i = 0; i < romfs_root.count; i++) {
         if (s_strcmp(romfs_root.entries[i].name, name) == 0) return -1;
     }
@@ -97,6 +140,8 @@ int vfs_delete(const char *name) {
 }
 
 int vfs_write(const char *name, const u8 *buf, u32 offset, u32 size) {
+    int d = devfs_match(name);
+    if (d >= 0) return devfs_write(d, buf, offset, size);
     for (u32 i = 0; i < romfs_root.count; i++) {
         if (s_strcmp(romfs_root.entries[i].name, name) == 0) return -1;
     }
@@ -104,6 +149,7 @@ int vfs_write(const char *name, const u8 *buf, u32 offset, u32 size) {
 }
 
 int vfs_rename(const char *oldname, const char *newname) {
+    if (is_under_dev(oldname) || is_under_dev(newname)) return -1;
     for (u32 i = 0; i < romfs_root.count; i++) {
         if (s_strcmp(romfs_root.entries[i].name, oldname) == 0) return -1;
     }
@@ -111,6 +157,8 @@ int vfs_rename(const char *oldname, const char *newname) {
 }
 
 int vfs_is_dir(const char *name) {
+    if (is_dev_dir(name)) return 1;
+    if (devfs_match(name) >= 0) return 0;
     u32 len = 0;
     while (name[len]) len++;
     if (len > 0 && name[len - 1] == '/') return 1;

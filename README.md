@@ -21,6 +21,11 @@ built from scratch with its own kernel, bootloader, shell, file system and
 - **CLI** — `hilal>` prompt: help, clear, echo, version, cpu, ram, memmap,
   hilalinfo, ps, exec, send/recv, ls, cat, shutdown, reboot, ...
 - **Services** — service framework with demo/worker tasks
+- **Userland** — freestanding C library (`libc/`), SDK/linker script, static
+  ELF apps run from HFS via `exec3`, `brk` + demand-paged `mmap`, `/dev`
+  device nodes
+- **Power** — ACPI table parsing, `acpi` info and ACPI S5 `poweroff`
+  (QEMU-tested; not used on the TP)
 
 ## Variants
 
@@ -42,7 +47,11 @@ cc tools/mkpayload.c -o tools/mkpayload
 # 2. Build the kernel
 make -C kernel -f Makefile.desktop
 
-# 3. Create the bootable FAT32 image (64 MB, UEFI ESP)
+# 3. Build the userland libc + SDK apps (optional)
+make -C libc
+make -C sdk
+
+# 4. Create the bootable FAT32 image (64 MB, UEFI ESP)
 tools/mkimg.sh hilalos.img
 ```
 

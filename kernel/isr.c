@@ -9,6 +9,8 @@
 #include "panic.h"
 #include "syscall.h"
 #include "paging.h"
+#include "pmm.h"
+#include "mm.h"
 #include "vfs.h"
 
 __attribute__((interrupt)) void isr_div (void *f) { (void)f; panic("DIV 0"); }
@@ -179,6 +181,7 @@ __attribute__((interrupt)) void isr_pf (void *f, u64 e) {
     if ((hw[1] & 3) == 3 && g_ring3_kernel_rsp) {
         u64 cr2;
         __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+        if (user_demand_fault(cr2)) return;
         ser_puts("UPF RIP="); ser_hex(hw[0]);
         ser_puts(" ERR="); ser_hex(e);
         ser_puts(" CR2="); ser_hex(cr2);
@@ -246,35 +249,9 @@ extern void isr_syscall_entry(void);
 
 u64 g_ring3_kernel_rsp;
 
-/* Validate that [addr, addr+len) lies in user-accessible pages. */
+/* Validate (and demand-map) [addr, addr+len) as user-accessible. */
 static int user_ok(u64 a, u64 n) {
-    if (n == 0) return 1;
-    if (a < 0x1000) return 0;
-    if (a + n < a) return 0;
-    u64 end = a + n - 1;
-    if ((end >> 39) != 0) return 0;
-    u64 last = end & ~0xFFFULL;
-    for (u64 p = a & ~0xFFFULL; ; p += 0x1000) {
-        u64 pdp_i = (p >> 30) & 0x1FF;
-        u64 pd_i  = (p >> 21) & 0x1FF;
-        u64 pt_i  = (p >> 12) & 0x1FF;
-        u64 *pdp = (u64*)0x301000ULL;
-        u64 pe = pdp[pdp_i];
-        if (!(pe & PAGE_P) || !(pe & PAGE_US)) return 0;
-        u64 *pd = (u64*)(pe & 0xFFFFFFFFFFFFF000ULL);
-        u64 pde = pd[pd_i];
-        if (!(pde & PAGE_P)) return 0;
-        if (pde & PAGE_PS) {
-            if (!(pde & PAGE_US)) return 0;
-        } else {
-            if (!(pde & PAGE_US)) return 0;
-            u64 *pt = (u64*)(pde & 0xFFFFFFFFFFFFF000ULL);
-            u64 pte = pt[pt_i];
-            if (!(pte & PAGE_P) || !(pte & PAGE_US)) return 0;
-        }
-        if (p >= last) break;
-    }
-    return 1;
+    return user_check_range(a, n);
 }
 
 static int user_strcpy(char *dst, u64 uaddr, u64 max) {
@@ -405,6 +382,25 @@ void isr_syscall_c(syscall_frame_t *frame) {
         case SYS_GET_TICK:
             frame->rax = tick;
             break;
+        case SYS_BRK: {
+            u64 req = frame->rdi;
+            if (req < USER_HEAP_BASE || req > USER_HEAP_LIMIT) {
+                frame->rax = (u64)-1;
+                break;
+            }
+            user_brk_cur = req;
+            frame->rax = user_brk_cur;
+            break;
+        }
+        case SYS_MMAP: {
+            u64 addr = frame->rdi, len = frame->rsi, prot = frame->rdx;
+            frame->rax = user_mmap(addr, len, prot);
+            break;
+        }
+        case SYS_MUNMAP: {
+            frame->rax = (u64)user_munmap(frame->rdi, frame->rsi);
+            break;
+        }
         default:
             frame->rax = (u64)-1;
             break;
