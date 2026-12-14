@@ -722,7 +722,12 @@ static void cmd_exec(int argc, char **argv) {
     if (argv[0][0] == 'e' && argv[0][4] == '3') {
         extern int elf_load_user(const char *path, u64 *entry, u64 *stack);
         extern void enter_ring3(void (*entry)(void), u64 user_rsp, u64 arg);
+        extern void user_fds_reset(void);
+        extern void user_mm_reset(void);
         u64 e3 = 0, st3 = 0;
+        /* A new program gets a clean fd table, heap, mmap and IPC namespace. */
+        user_fds_reset();
+        user_mm_reset();
         if (elf_load_user(argv[1], &e3, &st3) < 0) { ser_puts("exec3: elf_load_user failed\n"); return; }
         ser_puts("exec3: ring3 entry=");
         ser_hex(e3);

@@ -11,6 +11,7 @@
 #include "paging.h"
 #include "pmm.h"
 #include "mm.h"
+#include "ipc.h"
 #include "vfs.h"
 
 __attribute__((interrupt)) void isr_div (void *f) { (void)f; panic("DIV 0"); }
@@ -265,12 +266,38 @@ static int user_strcpy(char *dst, u64 uaddr, u64 max) {
 }
 
 #define UFDS 8
-static struct { char name[64]; u32 off; u8 used; } ufds[UFDS];
+#define FD_FILE   0
+#define FD_PIPE_R 1
+#define FD_PIPE_W 2
+
+static struct {
+    char name[64];
+    u32 off;
+    u8 used;
+    u8 type;
+    u8 pipe;
+} ufds[UFDS];
 
 static int ufd_get(u64 fd) {
     if (fd < 3 || fd >= 3 + UFDS) return -1;
     int i = (int)(fd - 3);
     return ufds[i].used ? i : -1;
+}
+
+/* Called before loading a new ring3 program: drop its fd table and all
+ * IPC objects so a crashed app cannot leak pipes/queues/segments. */
+void user_fds_reset(void) {
+    for (int i = 0; i < UFDS; i++) {
+        if (ufds[i].used && ufds[i].type != FD_FILE) {
+            ipc_pipe_close(ufds[i].pipe, ufds[i].type == FD_PIPE_W);
+        }
+        ufds[i].used = 0;
+        ufds[i].type = FD_FILE;
+        ufds[i].pipe = 0;
+        ufds[i].off = 0;
+        ufds[i].name[0] = 0;
+    }
+    ipc_reset();
 }
 
 void isr_syscall_c(syscall_frame_t *frame) __attribute__((used));
@@ -294,9 +321,17 @@ void isr_syscall_c(syscall_frame_t *frame) {
             } else {
                 int i = ufd_get(fd);
                 if (i < 0) { frame->rax = (u64)-1; break; }
-                u8 kb[256];
                 if (len > 256) len = 256;
                 if (!user_ok(buf, len)) { frame->rax = (u64)-1; break; }
+                if (ufds[i].type == FD_PIPE_W) {
+                    u8 kb[256];
+                    for (u64 j = 0; j < len; j++) kb[j] = ((u8*)buf)[j];
+                    int r = ipc_pipe_write(ufds[i].pipe, kb, (u32)len);
+                    frame->rax = (r < 0) ? (u64)-1 : (u64)r;
+                    break;
+                }
+                if (ufds[i].type != FD_FILE) { frame->rax = (u64)-1; break; }
+                u8 kb[256];
                 for (u64 j = 0; j < len; j++) kb[j] = ((u8*)buf)[j];
                 int r = vfs_write(ufds[i].name, kb, ufds[i].off, (u32)len);
                 if (r < 0) { frame->rax = (u64)-1; break; }
@@ -319,6 +354,12 @@ void isr_syscall_c(syscall_frame_t *frame) {
                 int i = ufd_get(fd);
                 if (i < 0) { frame->rax = (u64)-1; break; }
                 if (len > 256) len = 256;
+                if (ufds[i].type == FD_PIPE_R) {
+                    int r = ipc_pipe_read(ufds[i].pipe, (u8*)buf, (u32)len);
+                    frame->rax = (r < 0) ? (u64)-1 : (u64)r;
+                    break;
+                }
+                if (ufds[i].type != FD_FILE) { frame->rax = (u64)-1; break; }
                 int r = vfs_read(ufds[i].name, (u8*)buf, ufds[i].off, (u32)len);
                 if (r < 0) { frame->rax = (u64)-1; break; }
                 ufds[i].off += (u32)r;
@@ -342,19 +383,28 @@ void isr_syscall_c(syscall_frame_t *frame) {
             ufds[slot].name[k] = 0;
             ufds[slot].off = 0;
             ufds[slot].used = 1;
+            ufds[slot].type = FD_FILE;
+            ufds[slot].pipe = 0;
             frame->rax = (u64)(slot + 3);
             break;
         }
         case SYS_CLOSE: {
             int i = ufd_get(frame->rdi);
             if (i < 0) { frame->rax = (u64)-1; break; }
+            if (ufds[i].type == FD_PIPE_R)
+                ipc_pipe_close(ufds[i].pipe, 0);
+            else if (ufds[i].type == FD_PIPE_W)
+                ipc_pipe_close(ufds[i].pipe, 1);
             ufds[i].used = 0;
+            ufds[i].type = FD_FILE;
+            ufds[i].pipe = 0;
             frame->rax = 0;
             break;
         }
         case SYS_SEEK: {
             int i = ufd_get(frame->rdi);
             if (i < 0) { frame->rax = (u64)-1; break; }
+            if (ufds[i].type != FD_FILE) { frame->rax = (u64)-1; break; }
             long long off = (long long)frame->rsi;
             long long base = 0;
             if (frame->rdx == 1) base = (long long)ufds[i].off;
@@ -401,6 +451,76 @@ void isr_syscall_c(syscall_frame_t *frame) {
             frame->rax = (u64)user_munmap(frame->rdi, frame->rsi);
             break;
         }
+        case SYS_PIPE: {
+            u64 uptr = frame->rdi;
+            if (!user_ok(uptr, 8)) { frame->rax = (u64)-1; break; }
+            int sr = -1, sw = -1;
+            for (int i = 0; i < UFDS; i++) {
+                if (ufds[i].used) continue;
+                if (sr < 0) sr = i;
+                else { sw = i; break; }
+            }
+            if (sr < 0 || sw < 0) { frame->rax = (u64)-1; break; }
+            int id = ipc_pipe_create();
+            if (id < 0) { frame->rax = (u64)-1; break; }
+            ufds[sr].used = 1;
+            ufds[sr].type = FD_PIPE_R;
+            ufds[sr].pipe = (u8)id;
+            ufds[sr].off = 0;
+            ufds[sr].name[0] = 0;
+            ufds[sw].used = 1;
+            ufds[sw].type = FD_PIPE_W;
+            ufds[sw].pipe = (u8)id;
+            ufds[sw].off = 0;
+            ufds[sw].name[0] = 0;
+            ((u32*)(unsigned long long)uptr)[0] = (u32)(sr + 3);
+            ((u32*)(unsigned long long)uptr)[1] = (u32)(sw + 3);
+            frame->rax = 0;
+            break;
+        }
+        case SYS_MQ_CREATE:
+            frame->rax = (u64)ipc_mq_create();
+            break;
+        case SYS_MQ_SEND: {
+            u64 id = frame->rdi, buf = frame->rsi, len = frame->rdx;
+            if (len > IPC_MQ_MSG_SIZE || (len && !user_ok(buf, len))) {
+                frame->rax = (u64)-1;
+                break;
+            }
+            u8 tmp[IPC_MQ_MSG_SIZE];
+            for (u64 i = 0; i < len; i++) tmp[i] = ((u8*)buf)[i];
+            frame->rax = (u64)ipc_mq_send((int)id, tmp, (u32)len);
+            break;
+        }
+        case SYS_MQ_RECV: {
+            u64 id = frame->rdi, buf = frame->rsi, len = frame->rdx;
+            if (len > IPC_MQ_MSG_SIZE) len = IPC_MQ_MSG_SIZE;
+            if (len && !user_ok(buf, len)) { frame->rax = (u64)-1; break; }
+            u8 tmp[IPC_MQ_MSG_SIZE];
+            int r = ipc_mq_recv((int)id, tmp, (u32)len);
+            if (r < 0) { frame->rax = (u64)-1; break; }
+            u64 n = (u64)r < len ? (u64)r : len;
+            for (u64 i = 0; i < n; i++) ((u8*)buf)[i] = tmp[i];
+            frame->rax = (u64)r;
+            break;
+        }
+        case SYS_MQ_DESTROY:
+            ipc_mq_destroy((int)frame->rdi);
+            frame->rax = 0;
+            break;
+        case SYS_SHMGET:
+            frame->rax = (u64)ipc_shm_create((u32)frame->rdi);
+            break;
+        case SYS_SHMAT:
+            frame->rax = user_shmat((int)frame->rdi);
+            break;
+        case SYS_SHMDT:
+            frame->rax = (u64)user_shmdt(frame->rdi);
+            break;
+        case SYS_SHMCTL:
+            ipc_shm_destroy((int)frame->rdi);
+            frame->rax = 0;
+            break;
         default:
             frame->rax = (u64)-1;
             break;

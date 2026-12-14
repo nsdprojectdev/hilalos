@@ -19,6 +19,7 @@ unsigned long gettick(void);
 int     getkey(void);
 int     sleep(unsigned int seconds);
 int     usleep(unsigned int usec);
+int     pipe(int fds[2]);
 
 void    _exit(int status) __attribute__((noreturn));
 void   *sbrk(long inc);

@@ -17,6 +17,15 @@
 #define SYS_BRK      10
 #define SYS_MMAP     11
 #define SYS_MUNMAP   12
+#define SYS_PIPE     13
+#define SYS_MQ_CREATE  14
+#define SYS_MQ_SEND    15
+#define SYS_MQ_RECV    16
+#define SYS_MQ_DESTROY 17
+#define SYS_SHMGET   18
+#define SYS_SHMAT    19
+#define SYS_SHMDT    20
+#define SYS_SHMCTL   21
 
 #define SYS_OPEN_CREAT 1
 

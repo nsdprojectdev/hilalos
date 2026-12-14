@@ -26,4 +26,8 @@ int user_check_range(u64 addr, u64 len);
 u64 user_mmap(u64 addr, u64 len, u64 prot);
 int user_munmap(u64 addr, u64 len);
 
+u64 user_shmat(int id);
+int user_shmdt(u64 addr);
+void user_mm_reset(void);
+
 #endif
