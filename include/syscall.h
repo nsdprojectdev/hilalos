@@ -11,7 +11,7 @@ typedef struct {
 
 extern u64 g_ring3_kernel_rsp;
 void isr_syscall_c(syscall_frame_t *frame);
-void ring3_enter_asm(void (*entry)(void), u64 user_rsp, u64 arg);
+void ring3_enter_asm(void (*entry)(void), u64 user_rsp, u64 arg, u64 pml4);
 void ring3_exit_asm(void) __attribute__((noreturn));
 
 #endif

@@ -745,18 +745,21 @@ static void cmd_exec(int argc, char **argv) {
     }
     if (argv[0][0] == 'e' && argv[0][4] == '3') {
         extern int elf_load_user(const char *path, u64 *entry, u64 *stack);
-        extern void enter_ring3(void (*entry)(void), u64 user_rsp, u64 arg);
+        extern void enter_ring3(void (*entry)(void), u64 user_rsp, u64 arg, u64 pml4);
         extern void user_fds_reset(void);
         extern void user_mm_reset(void);
+        extern u64 user_pml4_phys(void);
         u64 e3 = 0, st3 = 0;
-        /* A new program gets a clean fd table, heap, mmap and IPC namespace. */
-        user_fds_reset();
+        /* A new program gets a clean address space, fd table and IPC
+         * namespace.  mm first: it unmaps shm from the old space
+         * before ipc_reset frees the segments. */
         user_mm_reset();
+        user_fds_reset();
         if (elf_load_user(argv[1], &e3, &st3) < 0) { ser_puts("exec3: elf_load_user failed\n"); return; }
         ser_puts("exec3: ring3 entry=");
         ser_hex(e3);
         ser_putc('\n');
-        enter_ring3((void (*)(void))(unsigned long long)e3, st3, 0);
+        enter_ring3((void (*)(void))(unsigned long long)e3, st3, 0, user_pml4_phys());
         ser_puts("exec3: returned (exit/fault)\n");
         return;
     }
@@ -1662,6 +1665,8 @@ static void cmd_ring3(int argc, char **argv) {
     u8 *src = (u8*)(unsigned long long)user_prog_start;
     for (u64 i = 0; i < code_len; i++) dst[i] = src[i];
     u64 user_virt = 0x70000000ULL;
+    { extern void user_mm_reset(void); extern void user_fds_reset(void);
+      user_mm_reset(); user_fds_reset(); }
     paging_map_user_page(user_virt, code_phys);
     paging_map_user_page(user_virt + 0x1000, stack_phys);
     u64 mode = 0;
@@ -1669,8 +1674,9 @@ static void cmd_ring3(int argc, char **argv) {
     if (argc > 1 && argv[1][0] == 'p' && argv[1][1] == 'f' && argv[1][2] == '2') mode = 2;
     ser_puts("  [ring3] mapped code+stack ("); ser_dec(code_len); ser_puts("B), entering...\n");
     { extern void net_telem(const char *s); net_telem("R3b"); }
-    enter_ring3((void (*)(void))(unsigned long long)user_virt,
-                user_virt + 0x1000 + 0xFC0, mode);
+    { extern u64 user_pml4_phys(void);
+      enter_ring3((void (*)(void))(unsigned long long)user_virt,
+                  user_virt + 0x1000 + 0xFC0, mode, user_pml4_phys()); }
     { extern void net_telem(const char *s); net_telem("R3c"); }
     ser_puts("  [ring3] returned to kernel (exit/fault)\n");
 }

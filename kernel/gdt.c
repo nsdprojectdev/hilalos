@@ -59,6 +59,6 @@ void gdt_init(u64 kernel_rsp0) {
     __asm__ volatile("ltr %%ax" : : "a"(GDT_TSS));
 }
 
-void enter_ring3(void (*entry)(void), u64 user_rsp, u64 arg) {
-    ring3_enter_asm(entry, user_rsp, arg);
+void enter_ring3(void (*entry)(void), u64 user_rsp, u64 arg, u64 pml4) {
+    ring3_enter_asm(entry, user_rsp, arg, pml4);
 }

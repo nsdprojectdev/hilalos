@@ -4,17 +4,16 @@
 #include "ipc.h"
 #include "syscall.h"
 
-u64 user_brk_cur = USER_HEAP_BASE;
+static mm_proc_t main_proc = {
+    .mmap_next = USER_MMAP_BASE,
+    .brk = USER_HEAP_BASE,
+    .pml4_phys = 0x300000ULL, /* master PML4_ADDR (paging.c) */
+    .own_pml4 = 0,
+};
+mm_proc_t *user_current = &main_proc;
 
-typedef struct {
-    u64 start;
-    u64 end;
-    unsigned int used;
-    u8 shm;             /* 0 = anonymous, else shm id + 1 */
-} mmap_region_t;
-
-static mmap_region_t mmaps[USER_MMAP_MAX];
-static u64 mmap_next = USER_MMAP_BASE;
+#define mmaps (user_current->regions)
+#define mmap_next (user_current->mmap_next)
 
 static u64 page_up(u64 x) { return (x + 0xFFFULL) & ~0xFFFULL; }
 static u64 page_down(u64 x) { return x & ~0xFFFULL; }
@@ -175,24 +174,35 @@ int user_munmap(u64 addr, u64 len) {
     return 0;
 }
 
-/* Release the previous ring3 program's heap and mmap/shm mappings
- * before loading a new ELF. */
+u64 user_pml4_phys(void) { return user_current->pml4_phys; }
+
+/* Start a fresh user process: unmap shm regions of the old space
+ * (so the table walk does not free ipc-owned pages), dispose of
+ * the old per-process page tables, and switch to a brand-new PML4
+ * whose kernel half mirrors the master.  Frees the old user data
+ * pages through the table walk (ELF image, heap, anon mmap). */
 void user_mm_reset(void) {
-    for (u64 p = USER_HEAP_BASE; p < user_brk_cur; p += 0x1000) {
-        u64 phys = paging_unmap_page(p);
-        if (phys) pmm_free(phys);
+    for (int i = 0; i < USER_MMAP_MAX; i++) {
+        if (!user_current->regions[i].used || !user_current->regions[i].shm)
+            continue;
+        for (u64 p = user_current->regions[i].start;
+             p < user_current->regions[i].end; p += 0x1000)
+            (void)paging_unmap_page(p);
     }
-    user_brk_cur = USER_HEAP_BASE;
+    u64 np = paging_user_pml4_new();
+    if (!np) return; /* out of memory: keep old space (should not happen) */
+    if (user_current->own_pml4)
+        paging_user_pml4_free(user_current->pml4_phys);
+    user_current->pml4_phys = np;
+    user_current->own_pml4 = 1;
+    paging_set_user_pml4(np);
 
     for (int i = 0; i < USER_MMAP_MAX; i++) {
-        if (!mmaps[i].used) continue;
-        int is_shm = mmaps[i].shm != 0;
-        for (u64 p = mmaps[i].start; p < mmaps[i].end; p += 0x1000) {
-            u64 phys = paging_unmap_page(p);
-            if (phys && !is_shm) pmm_free(phys);
-        }
-        mmaps[i].used = 0;
-        mmaps[i].shm = 0;
+        user_current->regions[i].used = 0;
+        user_current->regions[i].shm = 0;
+        user_current->regions[i].start = 0;
+        user_current->regions[i].end = 0;
     }
     mmap_next = USER_MMAP_BASE;
+    user_current->brk = USER_HEAP_BASE;
 }

@@ -270,13 +270,16 @@ static int user_strcpy(char *dst, u64 uaddr, u64 max) {
 #define FD_PIPE_R 1
 #define FD_PIPE_W 2
 
-static struct {
+typedef struct {
     char name[64];
     u32 off;
     u8 used;
     u8 type;
     u8 pipe;
-} ufds[UFDS];
+} ufd_ent_t;
+
+static ufd_ent_t main_ufds[UFDS];
+static ufd_ent_t *ufds = main_ufds; /* active process fd table */
 
 static int ufd_get(u64 fd) {
     if (fd < 3 || fd >= 3 + UFDS) return -1;

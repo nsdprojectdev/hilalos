@@ -76,12 +76,24 @@ int elf_load_user(const char *path, u64 *entry_out, u64 *stack_out) {
             u64 phys = pmm_alloc();
             if (!phys) { pmm_free_n((u64)buf, pages); return -1; }
             if (paging_map_user_page(va, phys) != 0) { pmm_free_n((u64)buf, pages); return -1; }
-            u8 *pg = (u8*)(unsigned long long)va;
+            /* Fill through the physical page: the mapping lives in
+             * the process PML4, which is not the active CR3 here. */
+            u8 *pg = (u8*)(unsigned long long)phys;
             for (u32 z = 0; z < 4096; z++) pg[z] = 0;
         }
         u8 *src = buf + ph->offset;
-        u8 *dst = (u8*)(unsigned long long)ph->vaddr;
-        for (u64 c = 0; c < ph->filesz; c++) dst[c] = src[c];
+        u64 done = 0;
+        while (done < ph->filesz) {
+            u64 va = ph->vaddr + done;
+            u64 phys = paging_user_phys(va);
+            if (!phys) { pmm_free_n((u64)buf, pages); return -1; }
+            u32 off = (u32)(va & 0xFFFULL);
+            u64 chunk = 0x1000ULL - off;
+            if (chunk > ph->filesz - done) chunk = ph->filesz - done;
+            u8 *dst = (u8*)(unsigned long long)(phys + off);
+            for (u64 c = 0; c < chunk; c++) dst[c] = src[done + c];
+            done += chunk;
+        }
     }
     for (u32 i = 0; i < ELF_USER_STACK_PAGES; i++) {
         u64 phys = pmm_alloc();

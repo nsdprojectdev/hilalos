@@ -14,8 +14,29 @@
 #define MM_PROT_WRITE    2
 #define MM_PROT_EXEC     4
 
-/* Current program break (heap end). */
-extern u64 user_brk_cur;
+/* Per-process user-memory state.  The kernel half of each process
+ * PML4 mirrors the master tables; the user half is private. */
+typedef struct {
+    u64 start;
+    u64 end;
+    unsigned int used;
+    u8 shm;             /* 0 = anonymous, else shm id + 1 */
+} mmap_region_t;
+
+typedef struct {
+    mmap_region_t regions[USER_MMAP_MAX];
+    u64 mmap_next;
+    u64 brk;
+    u64 pml4_phys;
+    int own_pml4;
+} mm_proc_t;
+
+extern mm_proc_t *user_current;
+
+/* Current program break (heap end) of the active user process. */
+#define user_brk_cur (user_current->brk)
+
+u64 user_pml4_phys(void);
 
 /* Called from #PF: returns 1 if va was demand-mapped. */
 int user_demand_fault(u64 va);

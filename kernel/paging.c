@@ -9,18 +9,32 @@
 #define PD2_ADDR  0x304000ULL
 #define PD3_ADDR  0x305000ULL
 
+/* PML4 currently used for user mappings.  Defaults to the master
+ * tables; each user process gets its own (paging_user_pml4_new)
+ * whose user half is private and whose kernel half mirrors the
+ * master, so the kernel keeps running under any process CR3. */
+static u64 user_pml4 = PML4_ADDR;
+
 #define PD_ENTRIES 512
 
 static u64 pt_phys_for_virt(u64 virt) {
     u64 pdp_idx  = (virt >> 30) & 0x1FF;
     u64 pd_idx   = (virt >> 21) & 0x1FF;
-    u64 *pd = 0;
-    if (pdp_idx == 0) pd = (u64*)PD0_ADDR;
-    else if (pdp_idx == 1) pd = (u64*)PD1_ADDR;
-    else if (pdp_idx == 2) pd = (u64*)PD2_ADDR;
-    else if (pdp_idx == 3) pd = (u64*)PD3_ADDR;
-    if (!pd) return 0;
-
+    u64 pml4_i   = (virt >> 39) & 0x1FF;
+    volatile u64 *pml4 = (volatile u64*)user_pml4;
+    u64 pml4e = pml4[pml4_i];
+    if (!(pml4e & PAGE_P)) return 0;
+    volatile u64 *pdp = (volatile u64*)(pml4e & 0xFFFFFFFFFFFFF000ULL);
+    u64 pdpe = pdp[pdp_idx];
+    if (!(pdpe & PAGE_P)) {
+        u64 pd_addr = pmm_alloc();
+        if (!pd_addr) return 0;
+        volatile u64 *pd = (volatile u64*)pd_addr;
+        for (int i = 0; i < 512; i++) pd[i] = 0;
+        pdp[pdp_idx] = pd_addr | PAGE_P | PAGE_RW | PAGE_US;
+        pdpe = pdp[pdp_idx];
+    }
+    volatile u64 *pd = (volatile u64*)(pdpe & 0xFFFFFFFFFFFFF000ULL);
     u64 pde = pd[pd_idx];
     if (!(pde & PAGE_P)) return 0;
 
@@ -34,11 +48,8 @@ static u64 pt_phys_for_virt(u64 virt) {
         for (int i = 0; i < 512; i++)
             pt[i] = (base + i * 0x1000ULL) | (pde & (PAGE_P | PAGE_RW | 0x100));
         pd[pd_idx] = pt_addr | PAGE_P | PAGE_RW | PAGE_US;
-        volatile u64 *pdp = (u64*)PDP_ADDR;
         pdp[pdp_idx] |= PAGE_US;
-        volatile u64 *pml4 = (u64*)PML4_ADDR;
-        pml4[0] |= PAGE_US;
-        __asm__ volatile("mov %0, %%cr3" : : "r"(PML4_ADDR) : "memory");
+        pml4[pml4_i] |= PAGE_US;
         return pt_addr;
     }
 
@@ -61,7 +72,7 @@ u64 paging_user_phys(u64 virt) {
     u64 pdp_i  = (virt >> 30) & 0x1FF;
     u64 pd_i   = (virt >> 21) & 0x1FF;
     u64 pt_i   = (virt >> 12) & 0x1FF;
-    volatile u64 *pml4 = (u64*)PML4_ADDR;
+    volatile u64 *pml4 = (volatile u64*)user_pml4;
     u64 pml4e = pml4[pml4_i];
     if (!(pml4e & PAGE_P) || !(pml4e & PAGE_US)) return 0;
     volatile u64 *pdp = (u64*)(pml4e & 0xFFFFFFFFFFFFF000ULL);
@@ -150,4 +161,78 @@ void paging_init(void) {
 
 u64 paging_pml4_phys(void) {
     return PML4_ADDR;
+}
+
+void paging_set_user_pml4(u64 pml4) { user_pml4 = pml4; }
+u64 paging_user_pml4(void) { return user_pml4; }
+
+/* Fresh per-process PML4: kernel half (entries 256..511) copied from
+ * the master, entry 0 -> private PDP whose first four PDs are copies
+ * of the master's identity PDs (2 MB pages preserved; splits during
+ * user mapping then stay private to this process). */
+u64 paging_user_pml4_new(void) {
+    u64 pml4 = pmm_alloc();
+    if (!pml4) return 0;
+    volatile u64 *npml4 = (volatile u64*)pml4;
+    volatile u64 *mpml4 = (volatile u64*)PML4_ADDR;
+    for (int i = 0; i < 512; i++) npml4[i] = 0;
+    for (int i = 256; i < 512; i++) npml4[i] = mpml4[i];
+
+    u64 pdp = pmm_alloc();
+    if (!pdp) { pmm_free(pml4); return 0; }
+    volatile u64 *npdp = (volatile u64*)pdp;
+    for (int i = 0; i < 512; i++) npdp[i] = 0;
+
+    u64 pds[4];
+    int got = 0;
+    for (int i = 0; i < 4; i++) {
+        u64 pd = pmm_alloc();
+        if (!pd) break;
+        volatile u64 *npd = (volatile u64*)pd;
+        volatile u64 *mpd = (volatile u64*)(PD0_ADDR + (u64)i * 0x1000ULL);
+        for (int k = 0; k < 512; k++) npd[k] = mpd[k];
+        pds[got++] = pd;
+        npdp[i] = pd | PAGE_P | PAGE_RW | PAGE_US;
+    }
+    if (got < 4) {
+        for (int i = 0; i < got; i++) pmm_free(pds[i]);
+        pmm_free(pdp);
+        pmm_free(pml4);
+        return 0;
+    }
+    npml4[0] = pdp | PAGE_P | PAGE_RW | PAGE_US;
+    return pml4;
+}
+
+/* Free a per-process PML4 from paging_user_pml4_new: user data pages
+ * (US entries), split PT pages, copied PD pages, PDP and PML4.
+ * Identity supervisor entries inside split PTs are not freed. */
+void paging_user_pml4_free(u64 pml4) {
+    if (!pml4 || pml4 == PML4_ADDR) return;
+    volatile u64 *pml4t = (volatile u64*)pml4;
+    u64 pdpe0 = pml4t[0];
+    if (pdpe0 & PAGE_P) {
+        volatile u64 *pdp = (volatile u64*)(pdpe0 & 0xFFFFFFFFFFFFF000ULL);
+        for (int i = 0; i < 512; i++) {
+            u64 pdpe = pdp[i];
+            if (!(pdpe & PAGE_P)) continue;
+            u64 pd_addr = pdpe & 0xFFFFFFFFFFFFF000ULL;
+            volatile u64 *pd = (volatile u64*)pd_addr;
+            for (int j = 0; j < 512; j++) {
+                u64 pde = pd[j];
+                if (!(pde & PAGE_P) || (pde & PAGE_PS)) continue;
+                u64 pt_addr = pde & 0xFFFFFFFFFFFFF000ULL;
+                volatile u64 *pt = (volatile u64*)pt_addr;
+                for (int k = 0; k < 512; k++) {
+                    u64 pte = pt[k];
+                    if ((pte & PAGE_P) && (pte & PAGE_US))
+                        pmm_free(pte & 0xFFFFFFFFFFFFF000ULL);
+                }
+                pmm_free(pt_addr);
+            }
+            pmm_free(pd_addr);
+        }
+        pmm_free(pdpe0 & 0xFFFFFFFFFFFFF000ULL);
+    }
+    pmm_free(pml4);
 }

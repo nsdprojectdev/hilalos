@@ -10,6 +10,10 @@
 
 void paging_init(void);
 u64 paging_pml4_phys(void);
+void paging_set_user_pml4(u64 pml4);
+u64 paging_user_pml4(void);
+u64 paging_user_pml4_new(void);
+void paging_user_pml4_free(u64 pml4);
 int paging_map_user_page(u64 virt, u64 phys);
 u64 paging_user_phys(u64 virt);
 u64 paging_unmap_page(u64 virt);
