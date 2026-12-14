@@ -328,7 +328,7 @@ static int dir_insert_entry(const hfs_inode_t *dir, const char *name,
     dir_scan_t r;
     if (dir_scan(dir, name, nlen, &r) != 0) return -1;
     if (r.found) return -3;
-    if (!r.has_free) return -4; /* directory full (grow = TODO) */
+    if (!r.has_free) return -4; /* directory full: caller may grow */
     u64 phys;
     if (dir_phys(dir, r.free_blk, &phys) != 0) return -1;
     if (read_block(phys, g_ls_blk) != 0) return -1;
@@ -340,6 +340,61 @@ static int dir_insert_entry(const hfs_inode_t *dir, const char *name,
     for (u32 i = 0; i < nlen; i++) de.name[i] = name[i];
     hfs_copy(g_ls_blk + r.free_slot * HFS_DIRENT_SIZE, &de, sizeof(de));
     return jwrite(phys, g_ls_blk);
+}
+
+static int sb_flush(void);
+static int alloc_run(u64 nblocks, const u64 *skip, u32 nskip, u64 *phys_out);
+static u32 collect_dir_blocks(const hfs_inode_t *dir, u64 *out, u32 max);
+
+/* Append one fresh zeroed block to a directory: extend the last
+ * extent when the next physical block is free, else add an extent
+ * (up to HFS_MAX_EXTENTS).  Updates *dir and the block bitmap. */
+static int dir_grow(u64 dir_ino, hfs_inode_t *dir) {
+    u64 nb = dir_nblocks(dir);
+    u64 phys = 0;
+    u64 want = 0;
+    int have_want = 0;
+    if (dir->extent_count > 0 && dir->extent_count <= HFS_MAX_EXTENTS) {
+        hfs_extent_t *ex = &dir->extents[dir->extent_count - 1];
+        want = ex->physical_block + ex->length;
+        have_want = 1;
+        int used = bm_test(g_sb.block_bitmap_start, want);
+        if (used == 0) phys = want;
+    }
+    if (!phys) {
+        u64 skip[16];
+        u32 nskip = collect_dir_blocks(dir, skip, 16);
+        if (alloc_run(1, skip, nskip, &phys) != 0) return -6;
+    }
+    hfs_inode_t nd = *dir;
+    if (have_want && phys == want && nd.extent_count > 0) {
+        nd.extents[nd.extent_count - 1].length++;
+    } else {
+        if (nd.extent_count >= HFS_MAX_EXTENTS) return -4;
+        nd.extents[nd.extent_count].logical_block = nb;
+        nd.extents[nd.extent_count].physical_block = phys;
+        nd.extents[nd.extent_count].length = 1;
+        nd.extent_count++;
+    }
+    nd.size += HFS_BLOCK_SIZE;
+    nd.blocks_allocated += 1;
+    for (u32 i = 0; i < HFS_BLOCK_SIZE; i++) g_work[i] = 0;
+    if (write_block(phys, g_work) != 0) return -1;
+    if (write_inode(dir_ino, &nd) != 0) return -1;
+    if (bm_set(g_sb.block_bitmap_start, phys) != 0) return -1;
+    if (g_sb.free_blocks > 0) g_sb.free_blocks--;
+    sb_flush();
+    *dir = nd;
+    return 0;
+}
+
+static int dir_insert_entry_grow(u64 dir_ino, hfs_inode_t *dir,
+                                 const char *name, u32 nlen,
+                                 u32 type, u64 ino) {
+    int rc = dir_insert_entry(dir, name, nlen, type, ino);
+    if (rc != -4) return rc;
+    if (dir_grow(dir_ino, dir) != 0) return -4;
+    return dir_insert_entry(dir, name, nlen, type, ino);
 }
 
 /* Remove one slot, shifting later entries down across block
@@ -475,7 +530,6 @@ int hfs_create_file(const char *path, const u8 *data, u32 len,
     dir_scan_t sr;
     if (dir_scan(&par, base, nlen, &sr) != 0) return -1;
     if (sr.found) return -3; /* exists */
-    if (!sr.has_free) return -4; /* parent dir full */
     u64 skip[16];
     u32 nskip = collect_dir_blocks(&par, skip, 16);
     /* alloc inode (first free bit) */
@@ -525,8 +579,8 @@ int hfs_create_file(const char *path, const u8 *data, u32 len,
         in.extents[0].length = nblocks;
     }
     if (write_inode(ino, &in) != 0) return -1;
-    /* dirent into the parent directory */
-    if (dir_insert_entry(&par, base, nlen, 1, ino) != 0) return -1;
+    /* dirent into the parent directory (grows the dir if full) */
+    if (dir_insert_entry_grow(par_ino, &par, base, nlen, 1, ino) != 0) return -1;
     /* bitmaps + superblock free counts */
     if (bm_set(g_sb.inode_bitmap_start, ino) != 0) return -1;
     for (u64 b = 0; b < nblocks; b++)
@@ -720,7 +774,6 @@ int hfs_mkdir(const char *path, u32 mode, u32 uid, u32 gid) {
     dir_scan_t sr;
     if (dir_scan(&par, base, blen, &sr) != 0) return -1;
     if (sr.found) return -3;
-    if (!sr.has_free) return -4;
 
     u64 ino = 0;
     int found = 0;
@@ -770,7 +823,7 @@ int hfs_mkdir(const char *path, u32 mode, u32 uid, u32 gid) {
     }
     if (write_block(phys, g_work) != 0) return -1;
 
-    if (dir_insert_entry(&par, base, blen, 2, ino) != 0) return -1;
+    if (dir_insert_entry_grow(par_ino, &par, base, blen, 2, ino) != 0) return -1;
     if (bm_set(g_sb.inode_bitmap_start, ino) != 0) return -1;
     if (bm_set(g_sb.block_bitmap_start, phys) != 0) return -1;
     if (g_sb.free_inodes > 0) g_sb.free_inodes--;
@@ -862,7 +915,7 @@ int hfs_rename(const char *oldpath, const char *newpath) {
         return jwrite(phys, g_ls_blk);
     }
 
-    if (dir_insert_entry(&npinode, nbase, nlen, r.type, r.ino) != 0) return -1;
+    if (dir_insert_entry_grow(nino_par, &npinode, nbase, nlen, r.type, r.ino) != 0) return -1;
     if (dir_remove_slot(&opinode, r.blk, r.slot) != 0) return -1;
     if (isdir) {
         dir_scan_t dr;
