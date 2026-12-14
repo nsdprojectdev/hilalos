@@ -46,6 +46,8 @@ ap_pm32:
     movl %cr0, %eax
     orl $0x80000001, %eax       /* PG | PE */
     movl %eax, %cr0
+    movl smp_ap_stagep, %eax
+    movb $2, (%eax)             /* stage 2: protected mode reached */
     ljmp $0x08, $ap_pm64
 
     .code64
@@ -56,6 +58,8 @@ ap_pm64:
     movw %ax, %ss
     movq smp_ap_stack, %rsp
     movq smp_ap_cpu, %rdi
+    movq smp_ap_stagep, %rax
+    movb $3, (%rax)             /* stage 3: long mode reached */
     movq $ap_entry64, %rax
     call *%rax
 1:  cli

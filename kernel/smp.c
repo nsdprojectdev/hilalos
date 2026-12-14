@@ -14,6 +14,7 @@
 volatile u64 smp_ap_cr3;
 volatile u64 smp_ap_stack;
 volatile u64 smp_ap_cpu;
+volatile u64 smp_ap_stagep;      /* &ap_stage[i], written by the trampoline */
 
 extern volatile u64 tick;
 extern u8 ap_tramp_start[], ap_tramp_end[];
@@ -25,6 +26,10 @@ static int probed;
 static int started;
 static volatile int online[SMP_MAX_CPUS];
 static volatile u64 ipi_count[SMP_MAX_CPUS];
+/* Bring-up stage per CPU: 0=never entered, 2=PM32 reached,
+ * 3=long mode reached, 4=C entry (ap_seen_id valid). */
+static volatile u8 ap_stage[SMP_MAX_CPUS];
+static volatile u32 ap_seen_id[SMP_MAX_CPUS];
 
 static u8 ap_stacks[SMP_MAX_CPUS][16384] __attribute__((aligned(16)));
 
@@ -65,7 +70,8 @@ static int smp_probe(void) {
         if (type == 0 && elen >= 8) {          /* processor local APIC */
             u32 flags = *(const u32 *)(p + off + 4);
             if ((flags & 1u) && cpu_count < SMP_MAX_CPUS)
-                cpu_apic_ids[cpu_count++] = p[off + 2];
+                /* entry+2 = processor id, entry+3 = local APIC id */
+                cpu_apic_ids[cpu_count++] = p[off + 3];
         }
         off += elen;
     }
@@ -91,6 +97,7 @@ void ap_entry64(u64 cpu) {
     u32 id = apic_local_id();
     int idx = (int)cpu;
     if (idx < 0 || idx >= SMP_MAX_CPUS) idx = -1;
+    if (idx >= 0) { ap_stage[idx] = 4; ap_seen_id[idx] = id; }
     for (int i = 0; i < cpu_count; i++)
         if (i == idx || cpu_apic_ids[i] == id) online[i] = 1;
     for (;;) __asm__ volatile("sti; hlt");
@@ -106,8 +113,13 @@ int smp_start(void) {
     idt_set(0xFF, (u64)smp_spurious_isr, 0xE, 0);
 
     u32 bsp = apic_local_id();
+    for (int i = 0; i < SMP_MAX_CPUS; i++) ap_seen_id[i] = 0xFFFFFFFFu;
     for (int i = 0; i < cpu_count; i++)
-        if (cpu_apic_ids[i] == bsp) online[i] = 1;
+        if (cpu_apic_ids[i] == bsp) {
+            online[i] = 1;
+            ap_stage[i] = 4;
+            ap_seen_id[i] = bsp;
+        }
 
     u32 size = (u32)(ap_tramp_end - ap_tramp_start);
     if (size == 0 || size > 0x1000) return -1;
@@ -120,6 +132,7 @@ int smp_start(void) {
         if (online[i]) continue;
         smp_ap_stack = (u64)(ap_stacks[i] + sizeof(ap_stacks[i]));
         smp_ap_cpu = (u64)i;
+        smp_ap_stagep = (u64)&ap_stage[i];
         __asm__ volatile("mfence" ::: "memory");
         apic_send_init(cpu_apic_ids[i]);
         delay_ticks(2);                       /* >= 10 ms INIT assert */
@@ -173,6 +186,11 @@ void smp_info(void) {
         ser_puts(online[i] ? " online" : " offline");
         ser_puts(" ipi=");
         ser_dec(ipi_count[i]);
+        ser_puts(" stage=");
+        ser_dec(ap_stage[i]);
+        ser_puts(" seen=");
+        if (ap_seen_id[i] == 0xFFFFFFFFu) ser_putc('-');
+        else ser_dec(ap_seen_id[i]);
         ser_putc('\n');
     }
 }
