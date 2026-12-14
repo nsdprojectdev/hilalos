@@ -21,6 +21,11 @@ extern u8 ap_tramp_start[], ap_tramp_end[];
 extern u64 gdt[];
 
 static u32 cpu_apic_ids[SMP_MAX_CPUS];
+/* Raw MADT entries for diagnostics. */
+static u8 madt_type[24], madt_len[24], madt_b2[24], madt_b3[24];
+static u32 madt_flags[24];
+static int madt_n;
+static int ap_probe_id[SMP_MAX_CPUS];
 static int cpu_count;
 static int probed;
 static int started;
@@ -36,6 +41,7 @@ static u8 ap_stacks[SMP_MAX_CPUS][16384] __attribute__((aligned(16)));
 extern void ser_puts(const char *s);
 extern void ser_putc(char c);
 extern void ser_dec(u64 v);
+extern void ser_hex(u64 v);
 
 static int sum_ok(const u8 *p, u32 len) {
     u8 sum = 0;
@@ -67,6 +73,14 @@ static int smp_probe(void) {
         u8 type = p[off];
         u8 elen = p[off + 1];
         if (elen < 2 || off + elen > len) break;
+        if (madt_n < 24) {
+            madt_type[madt_n] = type;
+            madt_len[madt_n] = elen;
+            madt_b2[madt_n] = elen >= 3 ? p[off + 2] : 0;
+            madt_b3[madt_n] = elen >= 4 ? p[off + 3] : 0;
+            madt_flags[madt_n] = elen >= 8 ? *(const u32 *)(p + off + 4) : 0;
+            madt_n++;
+        }
         if (type == 0 && elen >= 8) {          /* processor local APIC */
             u32 flags = *(const u32 *)(p + off + 4);
             if ((flags & 1u) && cpu_count < SMP_MAX_CPUS)
@@ -113,7 +127,10 @@ int smp_start(void) {
     idt_set(0xFF, (u64)smp_spurious_isr, 0xE, 0);
 
     u32 bsp = apic_local_id();
-    for (int i = 0; i < SMP_MAX_CPUS; i++) ap_seen_id[i] = 0xFFFFFFFFu;
+    for (int i = 0; i < SMP_MAX_CPUS; i++) {
+        ap_seen_id[i] = 0xFFFFFFFFu;
+        ap_probe_id[i] = -1;
+    }
     for (int i = 0; i < cpu_count; i++)
         if (cpu_apic_ids[i] == bsp) {
             online[i] = 1;
@@ -136,6 +153,8 @@ int smp_start(void) {
         __asm__ volatile("mfence" ::: "memory");
         apic_send_init(cpu_apic_ids[i]);
         delay_ticks(2);                       /* >= 10 ms INIT assert */
+        apic_send_init_deassert(cpu_apic_ids[i]);
+        delay_ticks(1);
         apic_send_sipi(cpu_apic_ids[i], AP_TRAMP_VEC);
         delay_ticks(1);
         apic_send_sipi(cpu_apic_ids[i], AP_TRAMP_VEC);
@@ -148,8 +167,64 @@ int smp_start(void) {
     return smp_online_count();
 }
 
-int smp_cpu_count(void) {
-    smp_probe();
+/* Diagnostic: for each still-offline slot, try INIT/SIPI against
+ * candidate APIC ids 1..15 looking for a CPU that actually enters
+ * the trampoline.  Records the answering id in ap_probe_id. */
+void smp_scan(void) {
+    if (!started && smp_start() < 0) return;
+    u32 bsp = apic_local_id();
+    for (int i = 0; i < cpu_count; i++) {
+        if (online[i]) continue;
+        for (u32 cand = 1; cand < 16 && !online[i]; cand++) {
+            if (cand == bsp) continue;
+            ap_stage[i] = 0;
+            ap_seen_id[i] = 0xFFFFFFFFu;
+            smp_ap_stack = (u64)(ap_stacks[i] + sizeof(ap_stacks[i]));
+            smp_ap_cpu = (u64)i;
+            smp_ap_stagep = (u64)&ap_stage[i];
+            __asm__ volatile("mfence" ::: "memory");
+            apic_send_init(cand);
+            delay_ticks(2);
+            apic_send_init_deassert(cand);
+            delay_ticks(1);
+            apic_send_sipi(cand, AP_TRAMP_VEC);
+            delay_ticks(1);
+            apic_send_sipi(cand, AP_TRAMP_VEC);
+            u64 t0 = tick;
+            while (!online[i] && ap_stage[i] == 0 && tick - t0 < 100)
+                __asm__ volatile("pause");
+            if (ap_stage[i] > 0 && !online[i]) {
+                u64 t1 = tick;
+                while (!online[i] && tick - t1 < 100)
+                    __asm__ volatile("pause");
+            }
+            ap_probe_id[i] = (int)cand;
+            if (online[i]) break;
+        }
+        if (!online[i]) {
+            /* last resort: shorthand INIT/SIPI to all but self */
+            ap_stage[i] = 0;
+            ap_seen_id[i] = 0xFFFFFFFFu;
+            smp_ap_stack = (u64)(ap_stacks[i] + sizeof(ap_stacks[i]));
+            smp_ap_cpu = (u64)i;
+            smp_ap_stagep = (u64)&ap_stage[i];
+            __asm__ volatile("mfence" ::: "memory");
+            apic_send_init_short();
+            delay_ticks(2);
+            apic_send_init_short_deassert();
+            delay_ticks(1);
+            apic_send_sipi_short(AP_TRAMP_VEC);
+            delay_ticks(1);
+            apic_send_sipi_short(AP_TRAMP_VEC);
+            u64 t0 = tick;
+            while (!online[i] && ap_stage[i] == 0 && tick - t0 < 100)
+                __asm__ volatile("pause");
+            ap_probe_id[i] = 100; /* shorthand */
+        }
+    }
+}
+
+int smp_cpu_count(void) {    smp_probe();
     return cpu_count;
 }
 
@@ -171,12 +246,38 @@ void smp_ping(void) {
 
 void smp_info(void) {
     smp_probe();
+    u32 ecx = 0, msr_lo = 0, msr_hi = 0, edx1 = 0, maxleaf = 0, cores = 0, ncidx = 255;
+    __asm__ volatile("cpuid" : "=a"(msr_hi), "=c"(ecx), "=d"(edx1) : "a"(1) : "ebx");
+    __asm__ volatile("rdmsr" : "=a"(msr_lo), "=d"(msr_hi) : "c"(0x1B));
+    {
+        u32 ml2 = 0, ec2 = 0;
+        __asm__ volatile("cpuid" : "=a"(maxleaf) : "a"(0) : "ebx", "ecx", "edx");
+        __asm__ volatile("cpuid" : "=a"(ml2) : "a"(0x80000000u) : "ebx", "ecx", "edx");
+        if (ml2 >= 0x80000008u) {
+            __asm__ volatile("cpuid" : "=c"(ec2) : "a"(0x80000008u) : "ebx", "edx");
+            cores = (ec2 & 0xFFu) + 1;
+            ncidx = ec2 & 0xFFu;
+        }
+    }
     ser_puts("SMP: cpus=");
     ser_dec((u64)cpu_count);
     ser_puts(" online=");
     ser_dec((u64)smp_online_count());
     ser_puts(" bsp_apic=");
     ser_dec(apic_local_id());
+    ser_puts(" x2apic=");
+    ser_dec((ecx >> 21) & 1);
+    ser_puts(" msr1b_lo=");
+    ser_hex(msr_lo);
+    ser_puts(" esr=");
+    ser_hex(apic_esr());
+    ser_puts(" cores=");
+    ser_dec(cores);
+    ser_puts(" ncid=");
+    ser_dec(ncidx);
+    ser_puts(" initid=");
+    ser_dec((edx1 >> 24) & 0xFF);
+    (void)maxleaf;
     ser_putc('\n');
     for (int i = 0; i < cpu_count; i++) {
         ser_puts("  cpu");
@@ -191,6 +292,24 @@ void smp_info(void) {
         ser_puts(" seen=");
         if (ap_seen_id[i] == 0xFFFFFFFFu) ser_putc('-');
         else ser_dec(ap_seen_id[i]);
+        ser_puts(" via=");
+        if (ap_probe_id[i] < 0) ser_putc('-');
+        else ser_dec((u64)ap_probe_id[i]);
+        ser_putc('\n');
+    }
+    for (int k = 0; k < madt_n; k++) {
+        ser_puts("  madt#");
+        ser_dec((u64)k);
+        ser_puts(" t=");
+        ser_dec(madt_type[k]);
+        ser_puts(" len=");
+        ser_dec(madt_len[k]);
+        ser_puts(" b2=");
+        ser_dec(madt_b2[k]);
+        ser_puts(" b3=");
+        ser_dec(madt_b3[k]);
+        ser_puts(" f=");
+        ser_hex(madt_flags[k]);
         ser_putc('\n');
     }
 }

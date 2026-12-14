@@ -19,6 +19,10 @@ ap_tramp_start:
     movw %ax, %es
     movw %ax, %ss
     movw $0x7000, %sp
+    .byte 0x67, 0xA1            /* addr32: movl smp_ap_stagep, %eax */
+    .long smp_ap_stagep
+    .byte 0xB0, 0x01            /* movb $1, %al */
+    .byte 0x67, 0x88, 0x20      /* addr32: movb %al, (%eax) -- stage 1 */
     addr32 lgdtl ap_gdtr32
     movl %cr0, %eax
     orl $1, %eax

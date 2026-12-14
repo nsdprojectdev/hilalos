@@ -37,7 +37,9 @@ built from scratch with its own kernel, bootloader, shell, file system and
   `root/hilal` (uid 0), `nsd/nsd` (1000), `guest/guest` (1001)
 - **SMP** — ACPI MADT CPU discovery, INIT-SIPI-SIPI AP bring-up with
   per-CPU stacks/IDT, IPI round-trip via `smp` / `smp ping`
-  (v0.1: APs idle; the scheduler is still single-CPU)
+  (v0.1: APs idle; the scheduler is still single-CPU. On the TP the
+  second core is disabled in BIOS — CPUID reports NCID=0 and no
+  APIC id answers INIT/SIPI — so bring-up engages on QEMU only)
 - **Packages** — `.hlp` archives built on the host with `tools/mkhlp`
   and installed with `pkg install|store|list|remove` (root only).
   Payloads are CRC32C-checked; files land in HFS with the package's

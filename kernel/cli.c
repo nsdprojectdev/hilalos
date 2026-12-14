@@ -787,6 +787,11 @@ static void cmd_pkg(int argc, char **argv) {
 }
 
 static void cmd_smp(int argc, char **argv) {
+    if (argc > 1 && argv[1][0] == 's') {
+        smp_scan();
+        smp_info();
+        return;
+    }
     if (argc > 1 && argv[1][0] == 'p') {
         smp_ping();
         smp_info();

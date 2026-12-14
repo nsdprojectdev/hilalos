@@ -132,7 +132,29 @@ void apic_send_ipi(u32 dest, u8 vector) {
 }
 
 void apic_send_init(u32 dest) {
-    icr_send(dest, 0x00004500u);          /* INIT, assert */
+    icr_send(dest, 0x00004500u);          /* INIT, assert (level) */
+}
+
+void apic_send_init_deassert(u32 dest) {
+    icr_send(dest, 0x00000500u);          /* INIT, deassert */
+}
+
+/* INIT/SIPI to all APICs except self (shorthand=2), dest ignored. */
+void apic_send_init_short(void) {
+    icr_send(0, 0x00084500u);             /* shorthand 2<<18 | INIT assert */
+}
+
+void apic_send_init_short_deassert(void) {
+    icr_send(0, 0x00080500u);
+}
+
+void apic_send_sipi_short(u8 vector) {
+    icr_send(0, 0x00084600u | vector);    /* shorthand 2<<18 | SIPI */
+}
+
+u32 apic_esr(void) {
+    lapic_write(0x280, 0);                /* ESR: trigger update */
+    return lapic_read(0x280);
 }
 
 void apic_send_sipi(u32 dest, u8 vector) {

@@ -12,6 +12,11 @@ void apic_eoi(void);
 void apic_local_enable(void);
 void apic_send_ipi(u32 dest, u8 vector);
 void apic_send_init(u32 dest);
+void apic_send_init_deassert(u32 dest);
+void apic_send_init_short(void);
+void apic_send_init_short_deassert(void);
+void apic_send_sipi_short(u8 vector);
+u32  apic_esr(void);
 void apic_send_sipi(u32 dest, u8 vector);
 
 #endif
