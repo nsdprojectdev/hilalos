@@ -1,11 +1,11 @@
 CC      = x86_64-linux-gnu-gcc
 AR      = x86_64-linux-gnu-ar
 CFLAGS  = -ffreestanding -nostdlib -nostdinc -fno-pic -fno-stack-protector \
-          -mno-red-zone -fno-asynchronous-unwind-tables -Os -Wall -Werror \
+          -mno-red-zone -mno-sse -mno-mmx -mno-80387 -fno-asynchronous-unwind-tables -Os -Wall -Werror \
           -Iinclude -I../include
 BUILD   = ../build/libc
 
-CSRC = syscall.c ipc.c string.c stdlib.c stdio.c sha256.c aes.c hmac.c rsa.c
+CSRC = syscall.c ipc.c string.c stdlib.c stdio.c sha256.c aes.c hmac.c rsa.c x509.c
 OBJS = $(addprefix $(BUILD)/,$(CSRC:.c=.o)) $(BUILD)/crt0.o
 
 all: $(BUILD)/libc.a
