@@ -270,16 +270,61 @@ static int user_strcpy(char *dst, u64 uaddr, u64 max) {
 #define FD_PIPE_R 1
 #define FD_PIPE_W 2
 
+/* Open-file object shared across fork (POSIX: inherited fds share
+ * the same file description and offset).  fd entries point at
+ * ufile_t objects with a refcount. */
 typedef struct {
     char name[64];
     u32 off;
-    u8 used;
     u8 type;
     u8 pipe;
+    int refcount;
+    int used;
+} ufile_t;
+
+typedef struct {
+    ufile_t *f;
+    u8 used;
 } ufd_ent_t;
 
+static ufile_t ufile_pool[16];
 static ufd_ent_t fd_pool[USER_PROC_MAX][UFDS];
 static ufd_ent_t *ufds = fd_pool[0]; /* active process fd table */
+
+static ufile_t *ufile_alloc(void) {
+    for (int i = 0; i < 16; i++) {
+        if (!ufile_pool[i].used) {
+            ufile_t *f = &ufile_pool[i];
+            f->name[0] = 0;
+            f->off = 0;
+            f->type = FD_FILE;
+            f->pipe = 0;
+            f->refcount = 1;
+            f->used = 1;
+            return f;
+        }
+    }
+    return 0;
+}
+
+static void ufile_release(ufile_t *f) {
+    if (!f) return;
+    if (--f->refcount > 0) return;
+    if (f->type == FD_PIPE_R) ipc_pipe_close(f->pipe, 0);
+    else if (f->type == FD_PIPE_W) ipc_pipe_close(f->pipe, 1);
+    f->used = 0;
+    f->refcount = 0;
+}
+
+static void fds_release_all(ufd_ent_t *tab) {
+    for (int i = 0; i < UFDS; i++) {
+        if (tab[i].used) {
+            ufile_release(tab[i].f);
+            tab[i].f = 0;
+            tab[i].used = 0;
+        }
+    }
+}
 
 /* Coroutine fork state: one suspended parent + one running child.
  * The parent's syscall frame is saved verbatim; the child resumes
@@ -301,7 +346,10 @@ static void load_cr3(u64 pml4) {
  * Clean up the dangling fork state before the next program load. */
 void fork_abandon_cleanup(void) {
     if (!fork_active) return;
-    if (fork_child_proc) user_proc_dispose(fork_child_proc);
+    if (fork_child_proc) {
+        fds_release_all(fd_pool[user_proc_slot(fork_child_proc)]);
+        user_proc_dispose(fork_child_proc);
+    }
     fork_child_proc = 0;
     fork_active = 0;
     fork_child_valid = 0;
@@ -321,16 +369,7 @@ static int ufd_get(u64 fd) {
 /* Called before loading a new ring3 program: drop its fd table and all
  * IPC objects so a crashed app cannot leak pipes/queues/segments. */
 void user_fds_reset(void) {
-    for (int i = 0; i < UFDS; i++) {
-        if (ufds[i].used && ufds[i].type != FD_FILE) {
-            ipc_pipe_close(ufds[i].pipe, ufds[i].type == FD_PIPE_W);
-        }
-        ufds[i].used = 0;
-        ufds[i].type = FD_FILE;
-        ufds[i].pipe = 0;
-        ufds[i].off = 0;
-        ufds[i].name[0] = 0;
-    }
+    fds_release_all(ufds);
     ipc_reset();
 }
 
@@ -348,6 +387,7 @@ void isr_syscall_c(syscall_frame_t *frame) {
                 int cslot = user_proc_slot(child);
                 fork_child_status = code;
                 fork_child_valid = 1;
+                fds_release_all(fd_pool[cslot]);
                 user_proc_dispose(child);
                 user_current = fork_parent_proc;
                 ufds = fd_pool[user_proc_slot(user_current)];
@@ -375,19 +415,19 @@ void isr_syscall_c(syscall_frame_t *frame) {
                 if (i < 0) { frame->rax = (u64)-1; break; }
                 if (len > 256) len = 256;
                 if (!user_ok(buf, len)) { frame->rax = (u64)-1; break; }
-                if (ufds[i].type == FD_PIPE_W) {
+                if (ufds[i].f->type == FD_PIPE_W) {
                     u8 kb[256];
                     for (u64 j = 0; j < len; j++) kb[j] = ((u8*)buf)[j];
-                    int r = ipc_pipe_write(ufds[i].pipe, kb, (u32)len);
+                    int r = ipc_pipe_write(ufds[i].f->pipe, kb, (u32)len);
                     frame->rax = (r < 0) ? (u64)-1 : (u64)r;
                     break;
                 }
-                if (ufds[i].type != FD_FILE) { frame->rax = (u64)-1; break; }
+                if (ufds[i].f->type != FD_FILE) { frame->rax = (u64)-1; break; }
                 u8 kb[256];
                 for (u64 j = 0; j < len; j++) kb[j] = ((u8*)buf)[j];
-                int r = vfs_write(ufds[i].name, kb, ufds[i].off, (u32)len);
+                int r = vfs_write(ufds[i].f->name, kb, ufds[i].f->off, (u32)len);
                 if (r < 0) { frame->rax = (u64)-1; break; }
-                ufds[i].off += (u32)r;
+                ufds[i].f->off += (u32)r;
                 frame->rax = (u64)r;
             }
             break;
@@ -406,15 +446,15 @@ void isr_syscall_c(syscall_frame_t *frame) {
                 int i = ufd_get(fd);
                 if (i < 0) { frame->rax = (u64)-1; break; }
                 if (len > 256) len = 256;
-                if (ufds[i].type == FD_PIPE_R) {
-                    int r = ipc_pipe_read(ufds[i].pipe, (u8*)buf, (u32)len);
+                if (ufds[i].f->type == FD_PIPE_R) {
+                    int r = ipc_pipe_read(ufds[i].f->pipe, (u8*)buf, (u32)len);
                     frame->rax = (r < 0) ? (u64)-1 : (u64)r;
                     break;
                 }
-                if (ufds[i].type != FD_FILE) { frame->rax = (u64)-1; break; }
-                int r = vfs_read(ufds[i].name, (u8*)buf, ufds[i].off, (u32)len);
+                if (ufds[i].f->type != FD_FILE) { frame->rax = (u64)-1; break; }
+                int r = vfs_read(ufds[i].f->name, (u8*)buf, ufds[i].f->off, (u32)len);
                 if (r < 0) { frame->rax = (u64)-1; break; }
-                ufds[i].off += (u32)r;
+                ufds[i].f->off += (u32)r;
                 frame->rax = (u64)r;
             }
             break;
@@ -430,40 +470,39 @@ void isr_syscall_c(syscall_frame_t *frame) {
             int slot = -1;
             for (int i = 0; i < UFDS; i++) if (!ufds[i].used) { slot = i; break; }
             if (slot < 0) { frame->rax = (u64)-1; break; }
+            ufile_t *f = ufile_alloc();
+            if (!f) { frame->rax = (u64)-1; break; }
             int k = 0;
-            for (; path[k] && k < 63; k++) ufds[slot].name[k] = path[k];
-            ufds[slot].name[k] = 0;
-            ufds[slot].off = 0;
+            for (; path[k] && k < 63; k++) f->name[k] = path[k];
+            f->name[k] = 0;
+            f->off = 0;
+            f->type = FD_FILE;
+            f->pipe = 0;
+            ufds[slot].f = f;
             ufds[slot].used = 1;
-            ufds[slot].type = FD_FILE;
-            ufds[slot].pipe = 0;
             frame->rax = (u64)(slot + 3);
             break;
         }
         case SYS_CLOSE: {
             int i = ufd_get(frame->rdi);
             if (i < 0) { frame->rax = (u64)-1; break; }
-            if (ufds[i].type == FD_PIPE_R)
-                ipc_pipe_close(ufds[i].pipe, 0);
-            else if (ufds[i].type == FD_PIPE_W)
-                ipc_pipe_close(ufds[i].pipe, 1);
+            ufile_release(ufds[i].f);
+            ufds[i].f = 0;
             ufds[i].used = 0;
-            ufds[i].type = FD_FILE;
-            ufds[i].pipe = 0;
             frame->rax = 0;
             break;
         }
         case SYS_SEEK: {
             int i = ufd_get(frame->rdi);
             if (i < 0) { frame->rax = (u64)-1; break; }
-            if (ufds[i].type != FD_FILE) { frame->rax = (u64)-1; break; }
+            if (ufds[i].f->type != FD_FILE) { frame->rax = (u64)-1; break; }
             long long off = (long long)frame->rsi;
             long long base = 0;
-            if (frame->rdx == 1) base = (long long)ufds[i].off;
-            else if (frame->rdx == 2) base = (long long)vfs_size(ufds[i].name);
+            if (frame->rdx == 1) base = (long long)ufds[i].f->off;
+            else if (frame->rdx == 2) base = (long long)vfs_size(ufds[i].f->name);
             long long n = base + off;
             if (n < 0) { frame->rax = (u64)-1; break; }
-            ufds[i].off = (u32)n;
+            ufds[i].f->off = (u32)n;
             frame->rax = (u64)n;
             break;
         }
@@ -492,7 +531,11 @@ void isr_syscall_c(syscall_frame_t *frame) {
                 frame->rax = (u64)-1;
                 break;
             }
-            for (int i = 0; i < UFDS; i++) fd_pool[cslot][i] = fd_pool[pslot][i];
+            for (int i = 0; i < UFDS; i++) {
+                fd_pool[cslot][i] = fd_pool[pslot][i];
+                if (fd_pool[cslot][i].used && fd_pool[cslot][i].f)
+                    fd_pool[cslot][i].f->refcount++;
+            }
             fork_parent_frame = *frame;
             fork_parent_proc = user_current;
             fork_child_proc = child;
@@ -592,16 +635,21 @@ void isr_syscall_c(syscall_frame_t *frame) {
             if (sr < 0 || sw < 0) { frame->rax = (u64)-1; break; }
             int id = ipc_pipe_create();
             if (id < 0) { frame->rax = (u64)-1; break; }
+            ufile_t *fr = ufile_alloc();
+            ufile_t *fw = fr ? ufile_alloc() : 0;
+            if (!fr || !fw) {
+                if (fr) ufile_release(fr);
+                frame->rax = (u64)-1;
+                break;
+            }
+            fr->type = FD_PIPE_R;
+            fr->pipe = (u8)id;
+            fw->type = FD_PIPE_W;
+            fw->pipe = (u8)id;
+            ufds[sr].f = fr;
             ufds[sr].used = 1;
-            ufds[sr].type = FD_PIPE_R;
-            ufds[sr].pipe = (u8)id;
-            ufds[sr].off = 0;
-            ufds[sr].name[0] = 0;
+            ufds[sw].f = fw;
             ufds[sw].used = 1;
-            ufds[sw].type = FD_PIPE_W;
-            ufds[sw].pipe = (u8)id;
-            ufds[sw].off = 0;
-            ufds[sw].name[0] = 0;
             ((u32*)(unsigned long long)uptr)[0] = (u32)(sr + 3);
             ((u32*)(unsigned long long)uptr)[1] = (u32)(sw + 3);
             frame->rax = 0;

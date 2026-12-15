@@ -29,6 +29,30 @@ int main(void) {
     printf("F exec child done wait=%d status=%d\n", w, st);
     if (w != 2 || st != 0) fails++;
 
+    /* fd sharing: parent and child share the same file offset */
+    {
+        int fd = open("NOTE.TXT", 0);
+        if (fd < 0) { printf("H open NOTE failed\n"); fails++; }
+        else {
+            char b[4] = {0, 0, 0, 0};
+            read(fd, b, 3); /* "wri", shared offset -> 3 */
+            p = fork();
+            if (p == 0) {
+                char cb[4] = {0, 0, 0, 0};
+                read(fd, cb, 3); /* shared offset: "tte" */
+                printf("H child read=%s\n", cb);
+                if (cb[0] != 't' || cb[1] != 't' || cb[2] != 'e') _exit(21);
+                _exit(0);
+            }
+            st = -1; w = wait(&st);
+            char pb[4] = {0, 0, 0, 0};
+            read(fd, pb, 3); /* parent continues at shared offset: "n-o" */
+            printf("I parent read=%s wait=%d status=%d\n", pb, w, st);
+            if (pb[0] != 'n' || pb[1] != '-' || pb[2] != 'o' || st != 0) fails++;
+            close(fd);
+        }
+    }
+
     printf("G parent pid=%d done fails=%d\n", getpid(), fails);
     return fails;
 }
