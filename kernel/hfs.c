@@ -206,6 +206,106 @@ static int write_block(u64 blk, const u8 *src) {
                              HFS_SECTORS_PER_BLOCK, src);
 }
 
+static void hfs_bzero(u8 *p, u32 n) {
+    for (u32 i = 0; i < n; i++) p[i] = 0;
+}
+
+/* Format a fresh 4 MiB HFS volume at HFS_BASE_LBA.  Layout mirrors
+ * tools/mkfs_hfs.c exactly: [boot][super][journal 16][inode bitmap]
+ * [block bitmap][inode table][data], root inode 2 with an empty
+ * (zeroed) root directory block.  The boot block is preserved.
+ * On success the volume is mounted (hfs_mount re-reads and
+ * validates the superblock we just wrote). */
+int hfs_format(void) {
+    const u64 total_blocks = 1024;                    /* 4 MiB region */
+    const u64 journal_blocks = 16;
+    const u64 ibm_start = 2 + journal_blocks;         /* 18 */
+    const u64 bbm_blocks = (total_blocks + 32767) / 32768;
+    const u64 bbm_start = ibm_start + 1;              /* 19 */
+    const u64 itable_blocks =
+        (1024ULL * HFS_INODE_SIZE + HFS_BLOCK_SIZE - 1) / HFS_BLOCK_SIZE;
+    const u64 itable_start = bbm_start + bbm_blocks;  /* 20 */
+    const u64 data_start = itable_start + itable_blocks;
+
+    g_base = HFS_BASE_LBA;
+    g_mounted = 0;
+    int have_boot = (read_block(0, g_sb_blk) == 0);
+    if (!have_boot) hfs_bzero(g_sb_blk, HFS_BLOCK_SIZE);
+
+    /* superblock (block 1) */
+    hfs_bzero(g_work, HFS_BLOCK_SIZE);
+    {
+        hfs_superblock_t *sb = (hfs_superblock_t *)g_work;
+        sb->magic = HFS_MAGIC;
+        sb->version = HFS_VERSION;
+        sb->block_size = HFS_BLOCK_SIZE;
+        sb->inode_size = HFS_INODE_SIZE;
+        sb->total_blocks = total_blocks;
+        sb->free_blocks = total_blocks - (data_start + 1);
+        sb->total_inodes = 1024;
+        sb->free_inodes = 1024 - 3;
+        sb->root_inode = 2;
+        sb->journal_start = 2;
+        sb->journal_blocks = journal_blocks;
+        sb->inode_bitmap_start = ibm_start;
+        sb->inode_bitmap_blocks = 1;
+        sb->block_bitmap_start = bbm_start;
+        sb->block_bitmap_blocks = bbm_blocks;
+        sb->inode_table_start = itable_start;
+        sb->inode_table_blocks = itable_blocks;
+        sb->data_start = data_start;
+        sb->features = HFS_FEAT_JOURNAL | HFS_FEAT_EXTENTS | HFS_FEAT_CRC32C;
+        sb->mount_count = 0;
+        sb->generation = 1;
+        sb->checksum = 0;
+    }
+    if (write_block(1, g_work) != 0) return -1;
+
+    /* journal: zeroed (no pending transactions) */
+    hfs_bzero(g_work, HFS_BLOCK_SIZE);
+    for (u64 b = 2; b < 2 + journal_blocks; b++)
+        if (write_block(b, g_work) != 0) return -1;
+
+    /* inode bitmap: inodes 0,1,2 in use */
+    hfs_bzero(g_work, HFS_BLOCK_SIZE);
+    g_work[0] = 0x07;
+    if (write_block(ibm_start, g_work) != 0) return -1;
+
+    /* block bitmap: everything up to and including the root dir
+     * block (data_start) is marked allocated */
+    hfs_bzero(g_work, HFS_BLOCK_SIZE);
+    for (u64 b = 0; b <= data_start; b++)
+        g_work[b >> 3] |= (u8)(1u << (b & 7));
+    if (write_block(bbm_start, g_work) != 0) return -1;
+
+    /* inode table: zeroed except the root inode (slot 2) */
+    hfs_bzero(g_work, HFS_BLOCK_SIZE);
+    for (u64 b = itable_start; b < data_start; b++) {
+        if (b == itable_start) {
+            hfs_inode_t *root = (hfs_inode_t *)(g_work + 2 * HFS_INODE_SIZE);
+            root->mode = (u16)(HFS_S_IFDIR | 0755);
+            root->links_count = 2;
+            root->size = HFS_BLOCK_SIZE;
+            root->blocks_allocated = 1;
+            root->extent_count = 1;
+            root->extents[0].logical_block = 0;
+            root->extents[0].physical_block = data_start;
+            root->extents[0].length = 1;
+        }
+        if (write_block(b, g_work) != 0) return -1;
+        hfs_bzero(g_work, HFS_BLOCK_SIZE);
+    }
+
+    /* root directory block: empty (first dirent inode==0 stops scans) */
+    if (write_block(data_start, g_work) != 0) return -1;
+
+    /* boot block last (preserved verbatim) */
+    if (write_block(0, g_sb_blk) != 0) return -1;
+
+    g_jseq = 0;
+    return hfs_mount(HFS_BASE_LBA);
+}
+
 /* Test/set/clear one bit in a persisted bitmap (block = start + bit/32768). */
 static int bm_test(u64 start, u64 bit) {
     if (read_block(start + bit / 32768, g_work) != 0) return -1;

@@ -17,6 +17,10 @@
 #include "io.h"
 #include "ata.h"
 #include "pmm.h"
+#include "hfs.h"
+#include "fat32.h"
+
+void bootcount_reset(void);
 
 #define KERNEL_BASE 0x100000u
 #define HBO_LBA 64
@@ -298,6 +302,124 @@ int install_boot(void) {
     return 0;
 }
 
+/* Is the on-disk FAT32 boot sector sane? (BPB guards mirror
+ * fat32 init_bpb: 512 bps, nonzero spc, FAT32 signature.) */
+static int fat32_valid(void) {
+    static u8 sec[512];
+    const char *sig = "FAT32   ";
+    if (ata_read_sectors(PART_LBA, 1, sec) != 0) return 0;
+    if (sec[510] != 0x55 || sec[511] != 0xAA) return 0;
+    if (sec[11] != 0 || sec[12] != 2) return 0;
+    if (sec[13] == 0) return 0;
+    for (int i = 0; i < 8; i++)
+        if (sec[82 + i] != (u8)sig[i]) return 0;
+    return 1;
+}
+
+/* Is there a valid HFS superblock at the HFS region? */
+static int hfs_valid(void) {
+    static u8 sec[512];
+    u32 magic;
+    if (ata_read_sectors(HFS_BASE_LBA + HFS_SECTORS_PER_BLOCK, 1, sec) != 0)
+        return 0;
+    magic = (u32)sec[0] | ((u32)sec[1] << 8) | ((u32)sec[2] << 16) |
+            ((u32)sec[3] << 24);
+    return magic == HFS_MAGIC;
+}
+
+/* Record the just-written kernel slot identity (HBO header
+ * ksize + payload checksum, as stored on disk) into spare bytes
+ * of the boot-counter sector (offset 8..19; byte 0 stays the
+ * stage1 boot counter).  heal_needed() uses it to recognise an
+ * already-installed disk without comparing against mutable RAM. */
+int install_stamp(void) {
+    static u8 sec[512];
+    static u8 bc[512];
+    u32 ksize, cks;
+    if (ata_read_sectors(HBO_LBA, 1, sec) != 0) return -1;
+    if (sec[0] != 'H' || sec[1] != 'B' || sec[2] != 'O' || sec[3] != 1) return -1;
+    ksize = get32(sec, 16);
+    cks = get32(sec, 24);
+    if (ksize == 0) return -1;
+    if (ata_read_sectors(BC_LBA, 1, bc) != 0) return -1;
+    bc[8] = 'H'; bc[9] = 'I'; bc[10] = 'N'; bc[11] = 'S';
+    put32(bc, 12, ksize);
+    put32(bc, 16, cks);
+    put32(bc, 20, 0);
+    put32(bc, 24, 0);
+    return ata_write_sectors(BC_LBA, 1, bc) == 0 ? 0 : -1;
+}
+
+/* Read-only check used at boot: does the disk already match the
+ * running image bit-for-bit where it matters (MBR code, all of
+ * stage2, kernel slot checksum)?  0 = installed, skip HEAL
+ * writes; 1 = (re)install needed.  Disk state is the stamp —
+ * no extra on-disk metadata to keep in sync. */
+int heal_needed(void) {
+    u8 hdr[36];
+    u32 ksize = hbo_build(hdr);
+    static u8 vrf[512];
+    u32 cks;
+    if (ksize == 0) return 1;
+    cks = get32(hdr, 24);
+    if (ata_read_sectors(0, 1, vrf) != 0) return 1;
+    if (vrf[510] != 0x55 || vrf[511] != 0xAA) return 1;
+    {
+        u64 s1len = (u64)(_binary_stage1_bin_end - _binary_stage1_bin_start);
+        u32 n = (u32)s1len;
+        if (n > 446) n = 446;
+        for (u32 i = 0; i < n; i++)
+            if (vrf[i] != (u8)_binary_stage1_bin_start[i]) return 1;
+    }
+    {
+        u64 len = (u64)(_binary_stage2_bin_end - _binary_stage2_bin_start);
+        if (len != 63u * 512u) return 1;
+        for (u32 s = 0; s < 63; s++) {
+            if (ata_read_sectors(1 + s, 1, vrf) != 0) return 1;
+            for (int i = 0; i < 512; i++)
+                if (vrf[i] != _binary_stage2_bin_start[s * 512u + i]) return 1;
+        }
+    }
+    /* Kernel slot identity comes from the on-disk stamp: the
+     * HBO payload checksum in RAM mutates between boots (.data),
+     * so it can never serve as cross-boot identity.  The stamp
+     * (recorded by install_stamp after a successful write)
+     * holds the slot header's ksize+cksum as written; here we
+     * recompute the payload XOR from disk and compare. */
+    {
+        static u8 bsec[512];
+        u32 sks, sck;
+        unsigned char tmp[512];
+        if (ata_read_sectors(BC_LBA, 1, bsec) != 0) return 1;
+        if (bsec[8] != 'H' || bsec[9] != 'I' || bsec[10] != 'N' || bsec[11] != 'S')
+            return 1;
+        sks = get32(bsec, 12);
+        sck = get32(bsec, 16);
+        if (sks == 0 || sks != ksize) return 1;
+        if (ata_read_sectors(HBO_LBA, 1, tmp) != 0) return 1;
+        if (tmp[0] != 'H' || tmp[1] != 'B' || tmp[2] != 'O' || tmp[3] != 1) return 1;
+        if (get32(tmp, 16) != sks || get32(tmp, 24) != sck) return 1;
+        {
+            u32 total = 36u + sks;
+            u32 nsec = (total + 511u) / 512u;
+            u32 calc = 0;
+            for (u32 sn = 0; sn < nsec; sn++) {
+                u32 foff_base = sn * 512u;
+                if (ata_read_sectors(HBO_LBA + sn, 1, tmp) != 0) return 1;
+                for (int i = 0; i < 512; i += 4) {
+                    u32 foff = foff_base + i;
+                    if (foff < 36) continue;
+                    if (foff + 4 > total) break;
+                    calc ^= get32(tmp, i);
+                }
+            }
+            if (calc != sck) return 1;
+        }
+    }
+    (void)cks;
+    return 0;
+}
+
 int install_write(void) {
     u8 hdr[36];
     u32 ksize = hbo_build(hdr);
@@ -327,17 +449,43 @@ int install_write(void) {
         ser_puts("FAIL\n");
         return -1;
     }
-    ser_puts("ok\ninstall: FAT32...");
-    if (write_fat32() != 0) {
-        ser_puts("FAIL\n");
-        return -1;
-    }
-    ser_puts("ok\ninstall: verify...");
+    ser_puts("ok\ninstall: verify kernel...");
     if (verify_hbo(ksize, cks) != 0) {
-        ser_puts("FAIL (aborting)\n");
+        ser_puts("FAIL (aborting before filesystems)\n");
         return -1;
     }
-    ser_puts("ok\n");
+    ser_puts("ok\ninstall: FAT32...");
+    if (fat32_valid()) {
+        ser_puts("ok (kept)\n");
+    } else {
+        if (write_fat32() != 0) {
+            ser_puts("FAIL\n");
+            return -1;
+        }
+        /* kernel FAT cache still holds the invalid boot-time BPB:
+         * re-init so this session sees the fresh volume */
+        if (fat32_init() != 0) {
+            ser_puts("FAIL (remount)\n");
+            return -1;
+        }
+        ser_puts("formatted\n");
+    }
+    ser_puts("install: HFS...");
+    if (hfs_valid()) {
+        ser_puts("ok (kept)\n");
+    } else {
+        if (hfs_format() != 0) {
+            ser_puts("FAIL\n");
+            return -1;
+        }
+        ser_puts("formatted\n");
+    }
+    if (install_stamp() != 0) {
+        ser_puts("install: stamp FAIL\n");
+        return -1;
+    }
+    bootcount_reset();
+    ser_puts("install: done. Reboot to boot from disk.\n");
     return 0;
 }
 

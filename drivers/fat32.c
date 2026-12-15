@@ -115,7 +115,7 @@ static int init_bpb(u8 *buf) {
             if (ata_read_sectors(sector + s, 1, buf)) break;
             for (int off = 0; off < 512 && file_idx < FAT32_MAX_FILES; off += 32) {
                 DirEntry *de = (DirEntry*)(buf + off);
-                if (de->name[0] == 0x00) return fat32_fs.count > 0 ? 0 : -1;
+                if (de->name[0] == 0x00) return 0;  /* empty root directory is a valid FAT32 volume */
                 if (de->name[0] == 0xE5) continue;
                 if (de->attr == 0x0F) continue;
                 if (de->attr & 0x08) continue;
@@ -130,7 +130,7 @@ static int init_bpb(u8 *buf) {
         }
         current_cluster = read_fat_entry(current_cluster);
     }
-    return fat32_fs.count > 0 ? 0 : -1;
+    return 0;  /* empty root directory is a valid FAT32 volume */
 }
 
 int fat32_init(void) {

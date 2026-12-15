@@ -88,6 +88,7 @@ _Static_assert(sizeof(hfs_extent_t) == 24, "extent size");
 _Static_assert(sizeof(hfs_dirent_t) == HFS_DIRENT_SIZE, "dirent size");
 
 int hfs_mount(u32 base_lba);
+int hfs_format(void);
 int hfs_info(void);
 int hfs_ls_root(void);
 const hfs_superblock_t *hfs_sb(void);

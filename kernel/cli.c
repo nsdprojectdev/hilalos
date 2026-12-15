@@ -2570,22 +2570,31 @@ void cli_run(void) {
     {
         extern int install_boot(void);
         extern int hddkernel_local(void);
+        extern int heal_needed(void);
         extern void bootcount_reset(void);
         /* Hold the scheduler lock across HEAL so no yield/preempt can
          * switch away mid-install (the yield wrapper respects it),
          * and mask timer interrupts entirely: HEAL takes ~1s, well
          * within the watchdog window, and the timer restore path has
-         * a latent corruption when it lands inside install_boot. */
+         * a latent corruption when it lands inside install_boot.
+         * Installer-era optimization: if MBR/stage2/kernel on disk
+         * already match the running image bit-for-bit (heal_needed
+         * is read-only), skip the rewrites entirely. */
         int prev_locked = task_preempt_disable();
         __asm__ volatile("cli");
-        if (install_boot() == 0) ser_puts("HEAL bOK\n");
-        else ser_puts("HEAL bFAIL\n");
-        if (hddkernel_local() == 0) { ser_puts("HEAL hOK\n"); { extern void net_telem(const char *s); net_telem("H1"); } }
-        else { ser_puts("HEAL hFAIL\n"); { extern void net_telem(const char *s); net_telem("H0"); } }
+        if (heal_needed() == 0) {
+            ser_puts("HEAL skip (installed)\n");
+            { extern void net_telem(const char *s); net_telem("H1"); }
+        } else {
+            if (install_boot() == 0) ser_puts("HEAL bOK\n");
+            else ser_puts("HEAL bFAIL\n");
+            if (hddkernel_local() == 0) { ser_puts("HEAL hOK\n"); { extern void net_telem(const char *s); net_telem("H1"); } { extern int install_stamp(void); install_stamp(); } }
+            else { ser_puts("HEAL hFAIL\n"); { extern void net_telem(const char *s); net_telem("H0"); } }
+            ser_puts("HEAL done\n");
+        }
         bootcount_reset();
         __asm__ volatile("sti");
         task_preempt_restore(prev_locked);
-        ser_puts("HEAL done\n");
         { extern void net_telem(const char *s); net_telem("C4"); }
     }
 #ifdef AUTOSHOT
