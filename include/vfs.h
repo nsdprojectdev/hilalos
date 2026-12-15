@@ -24,6 +24,7 @@ int  vfs_exists(const char *name);
 int  vfs_create(const char *name, u8 is_dir);
 int  vfs_delete(const char *name);
 int  vfs_write(const char *name, const u8 *buf, u32 offset, u32 size);
+int  vfs_truncate(const char *name, u32 len);
 int  vfs_rename(const char *oldname, const char *newname);
 int  vfs_is_dir(const char *name);
 int  vfs_access(const char *name, int req);

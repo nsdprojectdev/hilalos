@@ -531,6 +531,13 @@ void isr_syscall_c(syscall_frame_t *frame) {
             frame->rax = (u64)n;
             break;
         }
+        case SYS_TRUNCATE: {
+            int i = ufd_get(frame->rdi);
+            if (i < 0 || ufds[i].f->type != FD_FILE) { frame->rax = (u64)-1; break; }
+            frame->rax = (vfs_truncate(ufds[i].f->name, (u32)frame->rsi) == 0)
+                             ? 0 : (u64)-1;
+            break;
+        }
         case SYS_SLEEP: {
             u64 dt = (frame->rdi + 9) / 10;
             u64 t0 = tick;
@@ -538,10 +545,13 @@ void isr_syscall_c(syscall_frame_t *frame) {
             frame->rax = 0;
             break;
         }
-        case SYS_GETKEY:
-            if (keyboard_hasc()) frame->rax = (u64)(u8)keyboard_getc();
-            else frame->rax = (u64)-1;
+        case SYS_GETKEY: {
+            /* Truly non-blocking: -1 until a complete key decodes
+             * (break/prefix bytes are consumed silently). */
+            int kc = keyboard_try_getc();
+            frame->rax = (kc >= 0) ? (u64)(u8)kc : (u64)-1;
             break;
+        }
         case SYS_GETPID:
             frame->rax = (u64)(user_proc_slot(user_current) + 1);
             break;
@@ -587,6 +597,23 @@ void isr_syscall_c(syscall_frame_t *frame) {
                 frame->rax = (u64)-1;
                 break;
             }
+            /* Copy argv[] strings out of the old address space now
+             * (their pointers die with the PML4 switch below). */
+            char kargv_store[16][128];
+            const char *kargv[16];
+            int kargc = 0;
+            if (frame->rsi) {
+                u64 *uargv = (u64 *)(unsigned long long)frame->rsi;
+                for (int i = 0; i < 16; i++) {
+                    u64 up = 0;
+                    if (!user_ok((u64)&uargv[i], 8)) break;
+                    up = uargv[i];
+                    if (!up) break;
+                    if (user_strcpy(kargv_store[i], up, 127) < 0) break;
+                    kargv[kargc++] = kargv_store[i];
+                }
+            }
+            if (kargc == 0) { kargv_store[0][0] = 0; kargv[0] = kargv_store[0]; kargc = 1; }
             u64 old_pml4 = user_current->pml4_phys;
             u64 np = paging_user_pml4_new();
             if (!np) { frame->rax = (u64)-1; break; }
@@ -598,7 +625,14 @@ void isr_syscall_c(syscall_frame_t *frame) {
                 frame->rax = (u64)-1;
                 break;
             }
-            /* success: discard the old image (unmap its shm first) */
+            /* success: lay out argc/argv on the new stack */
+            {
+                extern int user_setup_argv(u64, int, const char **, u64 *);
+                u64 nrsp = stack;
+                if (user_setup_argv(stack + 16, kargc, kargv, &nrsp) == 0)
+                    stack = nrsp;
+            }
+            /* discard the old image (unmap its shm first) */
             paging_set_user_pml4(old_pml4);
             for (int i = 0; i < USER_MMAP_MAX; i++) {
                 if (!user_current->regions[i].used || !user_current->regions[i].shm)

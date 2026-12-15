@@ -6,6 +6,8 @@
 .extern main
 .extern exit
 _start:
+    movq (%rsp), %rdi        /* argc (loader-laid stack frame) */
+    leaq 8(%rsp), %rsi       /* argv */
     xorq %rbp, %rbp
     andq $-16, %rsp
     call main

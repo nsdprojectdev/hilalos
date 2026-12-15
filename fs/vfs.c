@@ -420,6 +420,42 @@ int vfs_write(const char *name, const u8 *buf, u32 offset, u32 size) {
     return rc == 0 ? (int)size : -1;
 }
 
+/* Resize a file to exactly len bytes (shrink drops the tail, grow
+ * zero-fills).  HFS only for now; preserves mode/owner like
+ * vfs_write.  Cap matches vfs_write's whole-file rewrite limit. */
+int vfs_truncate(const char *name, u32 len) {
+    char canon[160];
+    if (len > 256u * 1024u) return -1;
+    if (vfs_canonical(name, canon, sizeof(canon)) != 0) return -1;
+    if (vfs_access(canon, PERM_WRITE) != 0) return -1;
+    if (devfs_match(canon) >= 0) return -1;
+    const char *n = canon + 1;
+    if (is_single(n)) {
+        for (u32 i = 0; i < romfs_root.count; i++) {
+            if (s_strcmp(romfs_root.entries[i].name, n) == 0) return -1;
+        }
+        if (fat32_exists(n)) return fat32_truncate(n, len);
+        /* not on FAT32: fall through to the HFS root-file path */
+    }
+    u32 m, u, g;
+    if (hfs_stat(n, &m, &u, &g) != 0) return -1;
+    if ((m & HFS_MODE_MASK) == HFS_S_IFDIR) return -1;
+    u32 oldsz = hfs_file_size(n);
+    if (len == oldsz) return 0;
+    if (len > 256u * 1024u) return -1;
+    u32 npg = (len + 4095) / 4096;
+    if (npg == 0) npg = 1;
+    u64 phys = pmm_alloc_n(npg);
+    if (!phys) return -1;
+    u8 *tmp = (u8 *)(unsigned long long)phys;
+    for (u32 i = 0; i < len; i++) tmp[i] = 0;
+    u32 rd = oldsz < len ? oldsz : len;
+    if (rd > 0) hfs_read_file(n, tmp, 0, rd);
+    int rc = hfs_write_file_mode(n, tmp, len, m & 0777u, u, g);
+    pmm_free_n(phys, npg);
+    return rc == 0 ? 0 : -1;
+}
+
 int vfs_rename(const char *oldname, const char *newname) {
     char cold[160], cnew[160];
     if (vfs_canonical(oldname, cold, sizeof(cold)) != 0) return -1;

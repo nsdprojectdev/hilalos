@@ -43,8 +43,66 @@ static void vga_scroll(void) {
     vga_row = VGA_ROWS - 1;
 }
 
+/* Minimal CSI subset so full-screen apps (editor) can address the
+ * text console: ESC[A/B/C/D moves, ESC[<r>;<c>H position,
+ * ESC[2J clear+home, ESC[K clear-to-EOL.  Serial mirror is raw. */
+static int vga_csi_state;
+static int vga_csi_p1, vga_csi_p2, vga_csi_np;
+
+static void vga_csi_apply(char fin) {
+    int p1 = vga_csi_p1 ? vga_csi_p1 : 1;
+    switch (fin) {
+        case 'A': vga_row -= p1; if (vga_row < 0) vga_row = 0; break;
+        case 'B': vga_row += p1; if (vga_row >= VGA_ROWS) vga_row = VGA_ROWS - 1; break;
+        case 'C': vga_col += p1; if (vga_col >= VGA_COLS) vga_col = VGA_COLS - 1; break;
+        case 'D': vga_col -= p1; if (vga_col < 0) vga_col = 0; break;
+        case 'H': case 'f':
+            vga_row = (vga_csi_p1 ? vga_csi_p1 : 1) - 1;
+            vga_col = (vga_csi_p2 ? vga_csi_p2 : 1) - 1;
+            if (vga_row < 0) vga_row = 0;
+            if (vga_row >= VGA_ROWS) vga_row = VGA_ROWS - 1;
+            if (vga_col < 0) vga_col = 0;
+            if (vga_col >= VGA_COLS) vga_col = VGA_COLS - 1;
+            break;
+        case 'J':
+            if (vga_csi_p1 == 0 || vga_csi_p1 == 2) {
+                int i;
+                for (i = 0; i < VGA_COLS * VGA_ROWS; i++) VGA_BASE[i] = (u16)0x0700;
+                vga_row = 0; vga_col = 0;
+            }
+            break;
+        case 'K': {
+            int cc;
+            for (cc = vga_col; cc < VGA_COLS; cc++)
+                VGA_BASE[vga_row * VGA_COLS + cc] = (u16)0x0700;
+            break;
+        }
+        default: break;
+    }
+}
+
 void vga_putc(char c) {
     vga_lazy_init();
+    if (vga_csi_state == 1) {
+        vga_csi_state = (c == '[') ? 2 : 0;
+        if (vga_csi_state == 2) { vga_csi_p1 = vga_csi_p2 = 0; vga_csi_np = 0; }
+        vga_sync_cursor();
+        return;
+    }
+    if (vga_csi_state == 2) {
+        if (c >= '0' && c <= '9') {
+            if (vga_csi_np == 0) vga_csi_p1 = vga_csi_p1 * 10 + (c - '0');
+            else if (vga_csi_np == 1) vga_csi_p2 = vga_csi_p2 * 10 + (c - '0');
+        } else if (c == ';') {
+            vga_csi_np = 1;
+        } else {
+            vga_csi_state = 0;
+            vga_csi_apply(c);
+        }
+        vga_sync_cursor();
+        return;
+    }
+    if (c == 0x1B) { vga_csi_state = 1; return; }
     if (c == '\r') {
         vga_col = 0;
     } else if (c == '\n') {

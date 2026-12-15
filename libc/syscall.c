@@ -47,6 +47,12 @@ off_t lseek(int fd, off_t off, int whence) {
     return r;
 }
 
+int ftruncate(int fd, off_t len) {
+    long r = sc3(SYS_TRUNCATE, fd, len, 0);
+    if (r < 0) { errno = EINVAL; return -1; }
+    return (int)r;
+}
+
 int getpid(void) {
     return (int)sc1(SYS_GETPID, 0);
 }

@@ -12,24 +12,26 @@ volatile u32 kbd_isr_total;
 volatile u32 kbd_getc_calls;
 volatile u32 kbd_getc_caps;
 
+/* Queue push must be atomic: IRQ1 (isr_keyboard), USB HID task
+ * (kbd_put) and formerly port polling could all enqueue at once;
+ * a torn head update loses/duplicates scancodes. */
 void keyboard_isr(u8 scancode) {
     kbd_isr_total++;
+    __asm__ volatile("pushfq; cli" ::: "memory");
     int next = (kbd_head + 1) % KBD_BUF_SIZE;
     if (next != kbd_tail) {
         kbd_buf[kbd_head] = scancode;
         kbd_head = next;
     }
+    __asm__ volatile("popfq" ::: "memory");
 }
 
+/* The 8042 data port is read ONLY by the IRQ1 handler
+ * (isr_keyboard).  Polling it here too raced the IRQ: the same
+ * byte could be read twice (duplicate keys) and torn queue
+ * updates lost bytes.  Queue-only check now. */
 int keyboard_hasc(void) {
-    if (kbd_head != kbd_tail) return 1;
-    if (inb(0x64) & 1) {
-        { static int kdbg=0; if(!kdbg){kdbg=1;ser_puts("[K]");} }
-        u8 sc = inb(0x60);
-        keyboard_isr(sc);
-        return kbd_head != kbd_tail;
-    }
-    return 0;
+    return kbd_head != kbd_tail;
 }
 
 static u8 decode(u8 sc, int shf) {
@@ -53,7 +55,13 @@ static u8 decode(u8 sc, int shf) {
     return shf ? hi[sc] : lo[sc];
 }
 
-char keyboard_getc(void) {
+/* Non-blocking decode of ONE key event.  Returns the character
+ * (0..255) when a complete make sequence is decoded, or -1 when
+ * no complete key is available yet.  Prefix state (E0/F0/shift/
+ * caps) persists across calls, so incomplete sequences (e.g. a
+ * lone E0 byte) are resumed by the next call instead of spinning
+ * inside a blocking getc and swallowing later keys. */
+int keyboard_try_getc(void) {
     static int shift;
     static int caps;
     static int e0;
@@ -66,12 +74,11 @@ char keyboard_getc(void) {
     int eaten = 0;
     kbd_getc_calls++;
     while (1) {
-        while (kbd_head == kbd_tail) { if (inb(0x64) & 1) { u8 sc = inb(0x60); keyboard_isr(sc); break; } task_yield(); }
+        if (kbd_head == kbd_tail) return -1;   /* IRQ1-fed queue only */
         u8 sc = kbd_buf[kbd_tail];
         kbd_tail = (kbd_tail + 1) % KBD_BUF_SIZE;
         if (++eaten > 32) { kbd_getc_caps++; return -1; }
         { static int pdbg=0; if(!pdbg){pdbg=1;ser_puts("[P]");} }
-        task_yield();
         /* Prefix machine: E0 = extended, F0 = break. */
         if (sc == 0xE0) { e0 = 1; continue; }
         if (sc == 0xF0) { brk = 1; continue; }
@@ -115,6 +122,16 @@ char keyboard_getc(void) {
         }
         u8 c = decode(mk, shift ^ caps);
         if (c) return c;
+    }
+}
+
+/* Blocking getc (CLI console input): retries the non-blocking
+ * decoder, yielding between attempts. */
+char keyboard_getc(void) {
+    for (;;) {
+        int c = keyboard_try_getc();
+        if (c >= 0) return (char)c;
+        task_yield();
     }
 }
 

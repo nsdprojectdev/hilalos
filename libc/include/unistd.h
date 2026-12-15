@@ -13,6 +13,7 @@ ssize_t write(int fd, const void *buf, size_t n);
 int     open(const char *path, int flags);
 int     close(int fd);
 off_t   lseek(int fd, off_t off, int whence);
+int     ftruncate(int fd, off_t len);
 
 int     getpid(void);
 int     fork(void);

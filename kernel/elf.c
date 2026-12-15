@@ -107,3 +107,49 @@ int elf_load_user(const char *path, u64 *entry_out, u64 *stack_out) {
     pmm_free_n((u64)buf, pages);
     return 0;
 }
+
+/* Lay out the initial stack frame for a fresh user image:
+ *   [rsp] argc, then argv[0..argc-1] pointers, NULL, with the
+ *   argument strings packed below the stack top (SysV-style).
+ * Writes go through physical pages (the new PML4 is not CR3).
+ * stack_top is the VA just above the mapped stack pages. */
+static int ustack_put8(u64 va, u8 v) {
+    u64 phys = paging_user_phys(va);
+    if (!phys) return -1;
+    *(volatile u8 *)(unsigned long long)(phys + (va & 0xFFFULL)) = v;
+    return 0;
+}
+
+static int ustack_put64(u64 va, u64 v) {
+    u64 phys = paging_user_phys(va);
+    if (!phys) return -1;
+    *(volatile u64 *)(unsigned long long)(phys + (va & 0xFFFULL)) = v;
+    return 0;
+}
+
+int user_setup_argv(u64 stack_top, int argc, const char **argv, u64 *rsp_out) {
+    if (argc < 0 || argc > 32 || !rsp_out) return -1;
+    u64 limit = stack_top - 4096; /* stay inside the top stack page */
+    u64 sp = stack_top;
+    u64 ptrs[32];
+    for (int i = argc - 1; i >= 0; i--) {
+        const char *s = (argv && argv[i]) ? argv[i] : "";
+        u32 ln = 0;
+        while (s[ln]) ln++;
+        sp -= (u64)(ln + 1);
+        if (sp < limit) return -1;
+        for (u32 k = 0; k <= ln; k++)
+            if (ustack_put8(sp + k, (u8)s[k]) < 0) return -1;
+        ptrs[i] = sp;
+    }
+    sp &= ~15ULL;
+    sp -= (u64)(argc + 1) * 8;
+    if (sp < limit) return -1;
+    for (int i = 0; i < argc; i++)
+        if (ustack_put64(sp + (u64)i * 8, ptrs[i]) < 0) return -1;
+    if (ustack_put64(sp + (u64)argc * 8, 0) < 0) return -1;
+    sp -= 8;
+    if (ustack_put64(sp, (u64)argc) < 0) return -1;
+    *rsp_out = sp;
+    return 0;
+}

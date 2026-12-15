@@ -758,6 +758,14 @@ static void cmd_exec(int argc, char **argv) {
         user_mm_reset();
         user_fds_reset();
         if (elf_load_user(argv[1], &e3, &st3) < 0) { ser_puts("exec3: elf_load_user failed\n"); return; }
+        /* argv[0..] = program path + remaining CLI tokens */
+        if (argc >= 2 && argc - 1 <= 32) {
+            const char *kargv[32];
+            int kargc = 0;
+            u64 nrsp = st3;
+            for (int i = 1; i < argc; i++) kargv[kargc++] = argv[i];
+            if (user_setup_argv(st3 + 16, kargc, kargv, &nrsp) == 0) st3 = nrsp;
+        }
         ser_puts("exec3: ring3 entry=");
         ser_hex(e3);
         ser_putc('\n');

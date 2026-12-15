@@ -37,5 +37,6 @@ typedef struct {
 
 int elf_load(const char *path, u64 *entry_out);
 int elf_load_user(const char *path, u64 *entry_out, u64 *stack_out);
+int user_setup_argv(u64 stack_top, int argc, const char **argv, u64 *rsp_out);
 
 #endif

@@ -29,6 +29,7 @@
 #define SYS_FORK     22
 #define SYS_WAIT     23
 #define SYS_EXECVE   24
+#define SYS_TRUNCATE 25
 
 #define SYS_OPEN_CREAT 1
 

@@ -162,13 +162,27 @@ int fat32_init(void) {
 static int name_match(const char *name, DirEntry *de);
 static u32 path_parent(const char *name, const char **base);
 
+/* Cache names are lowercased by fat_name_to_lfn; user-supplied
+ * names keep their case ("TEST.TXT"), so root-cache lookup must
+ * compare case-insensitively. */
+static int name_eq_ci(const char *a, const char *b) {
+    while (*a && *b) {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    return *a == *b;
+}
+
 static fat32_file_t *find_file(const char *name) {
     const char *base = name;
     u32 parent = path_parent(name, &base);
     if (!parent || !*base) return 0;
     if (parent == bpb.root_cluster) {
         for (u32 i = 0; i < fat32_fs.count; i++) {
-            if (s_strcmp(fat32_fs.files[i].name, name) == 0)
+            if (name_eq_ci(fat32_fs.files[i].name, name))
                 return &fat32_fs.files[i];
         }
         return 0;
@@ -640,6 +654,78 @@ int fat32_write_file_data(const char *name, const u8 *buf_data, u32 offset, u32 
     }
     rescan();
     return (int)written;
+}
+
+/* Resize a file: shrink frees tail clusters, grow zero-fills.
+ * Updates the on-disk directory entry and refreshes the cache. */
+int fat32_truncate(const char *name, u32 len) {
+    const char *base = name;
+    u32 parent = path_parent(name, &base);
+    if (!parent || !*base) return -1;
+    fat32_file_t *f = find_file(name);
+    if (!f || f->is_dir) return -1;
+    if (len == f->size) return 0;
+    u32 cluster_bytes = bpb.sectors_per_cluster * bpb.bytes_per_sector;
+    if (!cluster_bytes) return -1;
+
+    if (len > f->size) {
+        /* grow: zero-fill through the normal write path */
+        u8 z[512];
+        for (int i = 0; i < 512; i++) z[i] = 0;
+        u32 off = f->size;
+        while (off < len) {
+            u32 ch = 512;
+            if (ch > len - off) ch = len - off;
+            if (fat32_write_file_data(name, z, off, ch) < 0) return -1;
+            off += ch;
+        }
+        return 0;
+    }
+
+    /* shrink (len < size): adjust chain, then directory entry */
+    u32 first = f->first_cluster;
+    u32 new_first = first;
+    if (len == 0) {
+        free_chain(first);
+        new_first = 0;
+    } else {
+        u32 keep = (len + cluster_bytes - 1) / cluster_bytes;
+        u32 c = first, prev = 0;
+        for (u32 i = 1; i < keep && c >= 2 && c < 0x0FFFFFF8; i++) {
+            prev = c;
+            c = read_fat_entry(c);
+        }
+        if (prev) {
+            if (write_fat_entry(prev, 0x0FFFFFFF)) return -1;
+            if (c >= 2 && c < 0x0FFFFFF8) free_chain(c);
+        }
+    }
+
+    u32 rc = parent;
+    int updated = 0;
+    while (rc >= 2 && rc < 0x0FFFFFF8 && !updated) {
+        u32 bs = cluster_to_sector(rc);
+        for (u32 s = 0; s < bpb.sectors_per_cluster && !updated; s++) {
+            u8 rb[512];
+            if (ata_read_sectors(bs + s, 1, rb)) return -1;
+            for (int off = 0; off < 512 && !updated; off += 32) {
+                DirEntry *de = (DirEntry*)(rb + off);
+                if (de->name[0] == 0x00) break;
+                if (de->name[0] == 0xE5) continue;
+                if (de->attr == 0x0F) continue;
+                if (!name_match(base, de)) continue;
+                de->size = len;
+                de->cluster_lo = new_first & 0xFFFF;
+                de->cluster_hi = (new_first >> 16) & 0xFFFF;
+                if (ata_write_sectors(bs + s, 1, rb)) return -1;
+                updated = 1;
+            }
+        }
+        if (!updated) rc = read_fat_entry(rc);
+    }
+    if (!updated) return -1;
+    rescan();
+    return 0;
 }
 
 int fat32_rename(const char *oldname, const char *newname) {

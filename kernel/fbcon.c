@@ -42,8 +42,59 @@ static void fbcon_scroll(void) {
     for (u32 i = 0; i < linebytes; i += 4) *(u32 *)(last + i) = fb_bg;
 }
 
+void fbcon_clear(void);
+
+/* Same CSI subset as vgatext (see vgatext.c). */
+static int fb_csi_state;
+static int fb_csi_p1, fb_csi_p2, fb_csi_np;
+
+static void fb_csi_apply(char fin) {
+    int p1 = fb_csi_p1 ? fb_csi_p1 : 1;
+    switch (fin) {
+        case 'A': fb_cy -= p1; if (fb_cy < 0) fb_cy = 0; break;
+        case 'B': fb_cy += p1; if (fb_cy >= fb_rows) fb_cy = fb_rows - 1; break;
+        case 'C': fb_cx += p1; if (fb_cx >= fb_cols) fb_cx = fb_cols - 1; break;
+        case 'D': fb_cx -= p1; if (fb_cx < 0) fb_cx = 0; break;
+        case 'H': case 'f':
+            fb_cy = (fb_csi_p1 ? fb_csi_p1 : 1) - 1;
+            fb_cx = (fb_csi_p2 ? fb_csi_p2 : 1) - 1;
+            if (fb_cy < 0) fb_cy = 0;
+            if (fb_cy >= fb_rows) fb_cy = fb_rows - 1;
+            if (fb_cx < 0) fb_cx = 0;
+            if (fb_cx >= fb_cols) fb_cx = fb_cols - 1;
+            break;
+        case 'J':
+            if (fb_csi_p1 == 0 || fb_csi_p1 == 2) fbcon_clear();
+            break;
+        case 'K': {
+            int cc;
+            for (cc = fb_cx; cc < fb_cols; cc++) fbcon_cell(cc, fb_cy, ' ');
+            break;
+        }
+        default: break;
+    }
+}
+
 void fbcon_putc(char c) {
     if (!fb_on) return;
+    if (fb_csi_state == 1) {
+        fb_csi_state = (c == '[') ? 2 : 0;
+        if (fb_csi_state == 2) { fb_csi_p1 = fb_csi_p2 = 0; fb_csi_np = 0; }
+        return;
+    }
+    if (fb_csi_state == 2) {
+        if (c >= '0' && c <= '9') {
+            if (fb_csi_np == 0) fb_csi_p1 = fb_csi_p1 * 10 + (c - '0');
+            else if (fb_csi_np == 1) fb_csi_p2 = fb_csi_p2 * 10 + (c - '0');
+        } else if (c == ';') {
+            fb_csi_np = 1;
+        } else {
+            fb_csi_state = 0;
+            fb_csi_apply(c);
+        }
+        return;
+    }
+    if (c == 0x1B) { fb_csi_state = 1; return; }
     if (c == '\r') { fb_cx = 0; return; }
     if (c == '\n') {
         fb_cx = 0;

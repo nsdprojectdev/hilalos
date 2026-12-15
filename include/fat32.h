@@ -27,6 +27,7 @@ int  fat32_exists(const char *name);
 int  fat32_create(const char *name, u8 is_dir);
 int  fat32_delete(const char *name);
 int  fat32_write_file_data(const char *name, const u8 *buf, u32 offset, u32 size);
+int  fat32_truncate(const char *name, u32 len);
 int  fat32_rename(const char *oldname, const char *newname);
 
 #endif
