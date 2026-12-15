@@ -37,6 +37,8 @@ static volatile u64 ipi_count[SMP_MAX_CPUS];
 static volatile u8 ap_stage[SMP_MAX_CPUS];
 static volatile u32 ap_seen_id[SMP_MAX_CPUS];
 static volatile u32 ap_esr_init;
+static volatile u32 ap_esr_sipi1;
+static volatile u32 ap_esr_sipi2;
 
 static u8 ap_stacks[SMP_MAX_CPUS][16384] __attribute__((aligned(16)));
 
@@ -155,12 +157,15 @@ int smp_start(void) {
         __asm__ volatile("mfence" ::: "memory");
         apic_send_init(cpu_apic_ids[i]);
         delay_ticks(10);                      /* long INIT assert */
-        apic_send_init_deassert(cpu_apic_ids[i]);
         ap_esr_init = apic_esr();
+        apic_send_init_deassert(cpu_apic_ids[i]);
         delay_ticks(5);
         apic_send_sipi(cpu_apic_ids[i], AP_TRAMP_VEC);
         delay_ticks(5);
+        ap_esr_sipi1 = apic_esr();
         apic_send_sipi(cpu_apic_ids[i], AP_TRAMP_VEC);
+        delay_ticks(5);
+        ap_esr_sipi2 = apic_esr();
         u64 t0 = tick;
         while (!online[i] && tick - t0 < 100)
             __asm__ volatile("pause");
@@ -291,6 +296,10 @@ void smp_info(void) {
     ser_dec((edx1 >> 24) & 0xF);
     ser_puts(" esrI=");
     ser_hex(ap_esr_init);
+    ser_puts(" esrS1=");
+    ser_hex(ap_esr_sipi1);
+    ser_puts(" esrS2=");
+    ser_hex(ap_esr_sipi2);
     (void)maxleaf;
     ser_putc('\n');
     for (int i = 0; i < cpu_count; i++) {
