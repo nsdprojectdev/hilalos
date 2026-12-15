@@ -1,4 +1,5 @@
 #include "net.h"
+#include "arch.h"
 #include "io.h"
 #include "task.h"
 
@@ -161,7 +162,7 @@ int tftp_get(u32 server_ip, const char *filename, u8 *buf, u32 buf_size) {
                     tx_len = tftp_build_ack(tx_buf, block_num);
                     udp_tx(server_ip, tftp_client_port, server_port, tx_buf, tx_len);
                     // yield to let net stack drain before next block
-                    for (volatile int _d=0; _d<5000; _d++) __asm__ volatile("pause");
+                    for (volatile int _d=0; _d<5000; _d++) arch_pause();
                     task_yield();
                     net_telem("A1");
                     pxe_status(server_ip, filename, block_num);

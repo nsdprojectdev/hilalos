@@ -1,4 +1,5 @@
 #include "task.h"
+#include "arch.h"
 #include "pmm.h"
 #include "kmalloc.h"
 #include "apic.h"
@@ -77,7 +78,7 @@ static void task_set_current(task_t *t) {
 
 static void sched_lock(void) {
     while (__atomic_exchange_n((int*)&sched_spin, 1, __ATOMIC_ACQUIRE)) {
-        __asm__ volatile("pause" ::: "memory");
+        arch_pause();
     }
 }
 
@@ -273,7 +274,7 @@ static void task_exit(void) {
         /* BSP with no successor: keep scanning (tasks may wake
          * via interrupts); back off briefly between attempts. */
         u64 t0 = tick;
-        while (tick - t0 < 2) __asm__ volatile("pause" ::: "memory");
+        while (tick - t0 < 2) arch_pause();
     }
 }
 

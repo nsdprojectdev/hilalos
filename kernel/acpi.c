@@ -1,4 +1,5 @@
 #include "acpi.h"
+#include "arch.h"
 #include "io.h"
 
 extern bit_table *g_bit;
@@ -253,10 +254,10 @@ u8  acpi_slp_typb(void) { return slp_typb; }
 
 int acpi_poweroff(void) {
     if (!ready && acpi_init() != 0) {
-        for (;;) __asm__ volatile("cli; hlt");
+        for (;;) arch_cli_hlt();
     }
     if (pm1_cnt_len == 0 || pm1_cnt_len > 4 || pm1a_cnt == 0) {
-        for (;;) __asm__ volatile("cli; hlt");
+        for (;;) arch_cli_hlt();
     }
     u16 val = (u16)(((((u16)slp_typa) & 7u) << 10) | (1u << 13));
     ser_puts("PM1a write ");
@@ -271,8 +272,8 @@ int acpi_poweroff(void) {
     }
     /* ACPI reset register fallback if firmware ignored S5. */
     if (reset_space == 1 && reset_addr && reset_addr <= 0xFFFF) {
-        for (volatile u64 i = 0; i < 20000000ULL; i++) __asm__ volatile("pause");
+        for (volatile u64 i = 0; i < 20000000ULL; i++) arch_pause();
         outb((u16)reset_addr, reset_value);
     }
-    for (;;) __asm__ volatile("cli; hlt");
+    for (;;) arch_cli_hlt();
 }

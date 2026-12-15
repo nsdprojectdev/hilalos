@@ -1,4 +1,5 @@
 #include "apic.h"
+#include "arch.h"
 #include "io.h"
 #include "pic.h"
 
@@ -126,7 +127,7 @@ int apic_timer_calibrate(u32 *per_10ms) {
     lapic_write(LAPIC_TIMER_INIT_OFF, 0xFFFFFFFFu);
     t0 = tick;
     while (tick - t0 < 10)
-        __asm__ volatile("pause" ::: "memory");
+        arch_pause();
     remaining = lapic_read(LAPIC_TIMER_CURR_OFF);
     lapic_write(LAPIC_TIMER_OFF, 0x10000u);             /* stop */
     counts = 0xFFFFFFFFu - remaining;
@@ -155,7 +156,7 @@ void apic_local_enable(void) {
 static int icr_wait(void) {
     for (u32 i = 0; i < 1000000u; i++) {
         if (!(lapic_read(LAPIC_ICR_LO) & (1u << 12))) return 0;
-        __asm__ volatile("pause");
+        arch_pause();
     }
     return -1;
 }

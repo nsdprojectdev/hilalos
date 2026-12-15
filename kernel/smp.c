@@ -1,4 +1,5 @@
 #include "smp.h"
+#include "arch.h"
 #include "acpi.h"
 #include "lowmem.h"
 #include "apic.h"
@@ -62,7 +63,7 @@ static void delay_ticks(u32 n) {
     u64 t0 = tick;
     u64 guard = 0;
     while (tick - t0 < n) {
-        __asm__ volatile("pause");
+        arch_pause();
         if (++guard > 500000000ULL) break;
     }
 }
@@ -135,7 +136,7 @@ void ap_entry64(u64 cpu) {
             continue;
         }
         u64 t0 = tick;
-        while (tick - t0 < 2) __asm__ volatile("pause" ::: "memory");
+        while (tick - t0 < 2) arch_pause();
     }
 }
 
@@ -192,7 +193,7 @@ int smp_start(void) {
         ap_esr_sipi2 = apic_esr();
         u64 t0 = tick;
         while (!online[i] && tick - t0 < 100)
-            __asm__ volatile("pause");
+            arch_pause();
     }
 
     started = 1;
@@ -226,11 +227,11 @@ void smp_scan(void) {
             apic_send_sipi(cand, AP_TRAMP_VEC);
             u64 t0 = tick;
             while (!online[i] && ap_stage[i] == 0 && tick - t0 < 100)
-                __asm__ volatile("pause");
+                arch_pause();
             if (ap_stage[i] > 0 && !online[i]) {
                 u64 t1 = tick;
                 while (!online[i] && tick - t1 < 100)
-                    __asm__ volatile("pause");
+                    arch_pause();
             }
             ap_probe_id[i] = (int)cand;
             if (online[i]) break;
@@ -252,7 +253,7 @@ void smp_scan(void) {
             apic_send_sipi_short(AP_TRAMP_VEC);
             u64 t0 = tick;
             while (!online[i] && ap_stage[i] == 0 && tick - t0 < 100)
-                __asm__ volatile("pause");
+                arch_pause();
             ap_probe_id[i] = 100; /* shorthand */
         }
     }

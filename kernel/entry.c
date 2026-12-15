@@ -1,4 +1,5 @@
 #include "hilalos.h"
+#include "arch.h"
 #include "font.h"
 #include "cli.h"
 #include "pmm.h"
@@ -33,21 +34,21 @@ static void diag_beep(void) {
 
 static void diag_reset(void) {
     for (;;) {
-        __asm__ volatile("cli");
-        for (int i = 0; i < 100000 && (inb(0x64) & 2); i++) __asm__ volatile("pause");
+        arch_cli();
+        for (int i = 0; i < 100000 && (inb(0x64) & 2); i++) arch_pause();
         while (inb(0x64) & 1) (void)inb(0x60);
         outb(0x64, 0xFE);
-        for (volatile u64 i = 0; i < 500000ULL; i++) __asm__ volatile("pause");
+        for (volatile u64 i = 0; i < 500000ULL; i++) arch_pause();
         outb(0xCF9, 0x02);
-        for (volatile u64 i = 0; i < 100000ULL; i++) __asm__ volatile("pause");
+        for (volatile u64 i = 0; i < 100000ULL; i++) arch_pause();
         outb(0xCF9, 0x06);
-        for (volatile u64 i = 0; i < 500000ULL; i++) __asm__ volatile("pause");
+        for (volatile u64 i = 0; i < 500000ULL; i++) arch_pause();
         { u8 v = inb(0x92); outb(0x92, v | 1); }
-        for (volatile u64 i = 0; i < 500000ULL; i++) __asm__ volatile("pause");
+        for (volatile u64 i = 0; i < 500000ULL; i++) arch_pause();
         { struct { unsigned short limit; unsigned long long base; } __attribute__((packed)) idtr = {0, 0};
           __asm__ volatile("lidt %0" :: "m"(idtr));
           __asm__ volatile("int3"); }
-        for (volatile u64 i = 0; i < 2000000ULL; i++) __asm__ volatile("pause");
+        for (volatile u64 i = 0; i < 2000000ULL; i++) arch_pause();
     }
 }
 
@@ -460,6 +461,6 @@ __attribute__((section(".text._start"))) void _start(bit_table *bit) {
 
 halt:
     while (1) {
-        __asm__ volatile("cli; hlt");
+        arch_cli_hlt();
     }
 }

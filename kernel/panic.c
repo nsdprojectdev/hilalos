@@ -1,4 +1,5 @@
 #include "panic.h"
+#include "arch.h"
 #include "io.h"
 #include "trace.h"
 #include "qr.h"
@@ -187,7 +188,7 @@ void _panic(const char *file, int line, const char *msg) {
     { extern int wd_active(void); extern int wd_hang_arm(unsigned short);
       if (wd_active()) wd_hang_arm(12); }
     { volatile u64 spin = 0;
-      for (;;) { __asm__ volatile("sti"); spin++; } }
+      for (;;) { arch_sti(); spin++; } }
 }
 
 void _panic_err(const char *file, int line, const char *msg, u64 err) {
@@ -210,5 +211,5 @@ __attribute__((noreturn)) void __stack_chk_fail(void) {
     { extern int wd_active(void); extern int wd_hang_arm(unsigned short);
       if (wd_active()) wd_hang_arm(12); }
     { volatile u64 spin2 = 0;
-      for (;;) { __asm__ volatile("sti"); spin2++; } }
+      for (;;) { arch_sti(); spin2++; } }
 }

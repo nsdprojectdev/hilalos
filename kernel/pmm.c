@@ -1,4 +1,5 @@
 #include "pmm.h"
+#include "arch.h"
 #include "lowmem.h"
 #include "panic.h"
 
@@ -135,7 +136,7 @@ void pmm_init(bit_table *bit) {
 static volatile int pmm_spin;
 static inline void pmm_lock(void) {
     while (__atomic_exchange_n((int*)&pmm_spin, 1, __ATOMIC_ACQUIRE)) {
-        __asm__ volatile("pause" ::: "memory");
+        arch_pause();
     }
 }
 static inline void pmm_unlock(void) {

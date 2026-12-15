@@ -1,4 +1,5 @@
 #include "cli.h"
+#include "arch.h"
 #include "part.h"
 #include "vgatext.h"
 static void cmd_pci(int argc, char **argv);
@@ -557,16 +558,16 @@ static void cmd_reboot(int argc, char **argv) {
     ser_puts("Rebooting...\n");
     outb(0xCF9, 0x02);
     outb(0xCF9, 0x06);
-    for (volatile u64 i = 0; i < 2000000ULL; i++) __asm__ volatile("pause");
+    for (volatile u64 i = 0; i < 2000000ULL; i++) arch_pause();
     ser_puts("rb1\n");
     { u8 v = inb(0x92); outb(0x92, v | 1); }
-    for (volatile u64 i = 0; i < 2000000ULL; i++) __asm__ volatile("pause");
+    for (volatile u64 i = 0; i < 2000000ULL; i++) arch_pause();
     ser_puts("rb2\n");
     { struct { unsigned short limit; unsigned long long base; } __attribute__((packed)) idtr = {0, 0};
       __asm__ volatile("lidt %0" :: "m"(idtr));
       __asm__ volatile("int3"); }
     ser_puts("rb3\n");
-    __asm__("cli; hlt");
+    arch_cli_hlt();
 }
 
 static void cmd_drivers(int argc, char **argv) {
@@ -682,8 +683,8 @@ static void cmd_alloc(int argc, char **argv) {
 static void cmd_shutdown(int argc, char **argv) {
     (void)argc; (void)argv;
     ser_puts("Shutting down...\n");
-    __asm__ __volatile__("cli");
-    for (;;) { __asm__ __volatile__("hlt"); }
+    arch_cli();
+    for (;;) { arch_hlt(); }
 }
 
 static void cmd_acpi(int argc, char **argv) {
@@ -1953,8 +1954,8 @@ static void cmd_watchdog(int argc, char **argv) {
         ser_puts("s (ticks=");
         ser_dec(ticks);
         ser_puts(")\n");
-        __asm__ volatile("cli");
-        for (;;) __asm__ volatile("hlt");
+        arch_cli();
+        for (;;) arch_hlt();
     }
     if (argc > 1 && argv[1][0] == 'g') {
         if (wd_init() != 0 || !wd_active()) { ser_puts("watchdog: no TCO\n"); return; }
@@ -1973,14 +1974,14 @@ static void cmd_watchdog(int argc, char **argv) {
         ser_dec(((u64)n * 12u + 9u) / 10u);
         ser_puts("s\n");
         { volatile u64 spin = 0;
-          for (;;) { __asm__ volatile("sti"); spin++; } }
+          for (;;) { arch_sti(); spin++; } }
     }
     if (argc > 1 && argv[1][0] == 'z') {
         ser_puts("watchdog: CF9 hard reset (PLTRST#, FULL_RST=0)...\n");
         outb(0xCF9, (u8)(inb(0xCF9) & ~0x08u));
         outb(0xCF9, 0x02);
         outb(0xCF9, 0x06);
-        for (;;) { __asm__ volatile("pause"); }
+        for (;;) { arch_pause(); }
     }
     if (argc > 1 && argv[1][0] == 'f') {
         int on = !(argc > 2 && argv[2][0] == 'o' && argv[2][1] == 'f');
@@ -2502,7 +2503,7 @@ void cli_run(void) {
 #ifdef SIMLOOP
     { extern void frz_mark(u32); extern int wd_hang_arm(unsigned short);
       frz_mark(0xEEu); wd_hang_arm(30);
-      for (;;) __asm__ volatile("hlt"); }
+      for (;;) arch_hlt(); }
 #endif
 #ifdef RESCUE_BOOT
     {
@@ -2534,7 +2535,7 @@ void cli_run(void) {
                 outb(0xCF9, 0x02);
                 outb(0xCF9, 0x06);
             }
-            for (;;) __asm__ volatile("hlt");
+            for (;;) arch_hlt();
         }
     }
 #endif
@@ -2549,14 +2550,14 @@ void cli_run(void) {
     { extern void vga_putc(char c); vga_putc('F'); }
     { extern void ser_puts(const char *); ser_puts("K6 "); }
 #ifdef HANGATBOOT
-    for (;;) { __asm__ volatile("hlt"); }
+    for (;;) { arch_hlt(); }
 #endif
 #ifdef DIRECT_NETBOOT
     for (;;) { extern int bootmenu_netboot(void); bootmenu_netboot(); }
 #endif
 #ifdef AUTOINSTALL
     { extern int autoinstall_run(void);
-      if (autoinstall_run() != 0) for (;;) { __asm__ volatile("hlt"); } }
+      if (autoinstall_run() != 0) for (;;) { arch_hlt(); } }
 #endif
 #if !defined(MINIMAL) && !defined(SKIP_MENU)
     { extern void ser_puts(const char *); ser_puts("K7 "); }
@@ -2623,7 +2624,7 @@ void cli_run(void) {
          * already match the running image bit-for-bit (heal_needed
          * is read-only), skip the rewrites entirely. */
         int prev_locked = task_preempt_disable();
-        __asm__ volatile("cli");
+        arch_cli();
         if (heal_needed() == 0) {
             ser_puts("HEAL skip (installed)\n");
             { extern void net_telem(const char *s); net_telem("H1"); }
@@ -2635,12 +2636,12 @@ void cli_run(void) {
             ser_puts("HEAL done\n");
         }
         bootcount_reset();
-        __asm__ volatile("sti");
+        arch_sti();
         task_preempt_restore(prev_locked);
         { extern void net_telem(const char *s); net_telem("C4"); }
     }
 #ifdef AUTOSHOT
-    { extern void gui_shot(void); gui_shot(); for (;;) { __asm__ volatile("hlt"); } }
+    { extern void gui_shot(void); gui_shot(); for (;;) { arch_hlt(); } }
 #endif
 #ifdef AUTOGUI
     { extern void gui_start(void); gui_start(); }

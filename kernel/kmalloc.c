@@ -1,4 +1,5 @@
 #include "kmalloc.h"
+#include "arch.h"
 #include "pmm.h"
 
 #define KMAGIC 0x4B4D414C
@@ -19,7 +20,7 @@ static void *free_lists[NUM_CLASSES];
 static volatile int slab_spin;
 static inline void slab_lock(void) {
     while (__atomic_exchange_n((int*)&slab_spin, 1, __ATOMIC_ACQUIRE)) {
-        __asm__ volatile("pause" ::: "memory");
+        arch_pause();
     }
 }
 static inline void slab_unlock(void) {

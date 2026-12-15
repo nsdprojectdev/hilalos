@@ -12,6 +12,7 @@
 //=============================================================================
 
 #include "hilalos.h"
+#include "arch.h"
 #include "io.h"
 #include "task.h"
 #include "keyboard.h"
@@ -262,9 +263,9 @@ static void hbo_boot(const u8 *img, u32 len) {
 #pragma GCC diagnostic ignored "-Warray-bounds"
     *(volatile u32 *)(unsigned long long)0x510 = 0x48424F42; // chained-boot magic
 #pragma GCC diagnostic pop
-    __asm__ volatile("cli");
+    arch_cli();
     ((void (*)(void))(unsigned long long)stub_page)();
-    for (;;) { __asm__ volatile("hlt"); }
+    for (;;) { arch_hlt(); }
 }
 
 /*---------------- actions ----------------*/

@@ -1,4 +1,5 @@
 #include "isr.h"
+#include "arch.h"
 #include "idt.h"
 #include "io.h"
 #include "pic.h"
@@ -480,7 +481,7 @@ void isr_syscall_c(syscall_frame_t *frame) {
                 break; /* normal return resumes the parent */
             }
             if (g_ring3_kernel_rsp) ring3_exit_asm();
-            __asm__ volatile("cli; hlt");
+            arch_cli_hlt();
             break;
         }
         case SYS_WRITE: {
@@ -596,7 +597,7 @@ void isr_syscall_c(syscall_frame_t *frame) {
         case SYS_SLEEP: {
             u64 dt = (frame->rdi + 9) / 10;
             u64 t0 = tick;
-            while (tick - t0 < dt) __asm__ volatile("sti; hlt");
+            while (tick - t0 < dt) arch_sti_hlt();
             frame->rax = 0;
             break;
         }
