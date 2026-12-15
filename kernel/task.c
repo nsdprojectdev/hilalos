@@ -1,16 +1,83 @@
 #include "task.h"
 #include "pmm.h"
 #include "kmalloc.h"
+#include "apic.h"
 
 void task_yield_asm(void);
 
 #define STACK_SIZE  32768 /* remote reply path alone needs ~5.3KB (pkt+udp_tx+ip_tx frames) */
 
-task_t *current;
+/* ------------------------------------------------------------------ *
+ * Scheduler state.
+ *
+ * One global circular ready list guarded by sched_spin.  The
+ * running task per CPU lives in cpu_current[] indexed by APIC id.
+ * `current` is kept as a mirror of the BSP's running task because
+ * the preempt/yield asm (isr_preempt.S) reads it on the BSP timer
+ * path; BSP switches update both.  APs have no PIT timer, so the
+ * asm paths that read `current` only ever run on the BSP today.
+ *
+ * Locking: sched_lock() is a plain spinlock.  Because timer
+ * preemption on the BSP is gated only by the `sched_locked` flag,
+ * every process-context lock section also raises sched_locked
+ * (save/restore) so the timer cannot nest a second task_sched()
+ * onto the same CPU while the spinlock is held (self-deadlock).
+ * Lock sections entered from IRQ context (IF=0) need no flag.
+ * Internal helpers suffixed _locked assume the spinlock is held
+ * and never re-acquire it.
+ * ------------------------------------------------------------------ */
+
+task_t *current;                 /* BSP mirror (see above) */
 task_t *ready_head;
 static task_t *ready_tail;
 static u64 next_pid = 1;
 int sched_locked;
+
+#define TASK_CPU_MAX 256
+static task_t *cpu_current[TASK_CPU_MAX];
+static volatile int sched_spin;
+static int bsp_id_cached = -1;
+
+int task_this_cpu(void) {
+    if (!apic_is_enabled()) return bsp_id_cached >= 0 ? bsp_id_cached : 0;
+    int id = (int)(apic_local_id() & 0xFF);
+    if (bsp_id_cached < 0) bsp_id_cached = id;  /* first post-init caller is BSP */
+    return id;
+}
+
+static int task_bsp_id(void) {
+    if (bsp_id_cached < 0 && apic_is_enabled())
+        bsp_id_cached = (int)(apic_local_id() & 0xFF);
+    return bsp_id_cached >= 0 ? bsp_id_cached : 0;
+}
+
+task_t *task_current(void) {
+    int me = task_this_cpu();
+    task_t *c = cpu_current[me];
+    if (!c && me != task_bsp_id()) c = cpu_current[task_bsp_id()];
+    if (!c) c = current;
+    return c;
+}
+
+static void task_set_current(task_t *t) {
+    int me = task_this_cpu();
+    cpu_current[me] = t;
+    if (me == task_bsp_id()) current = t;
+}
+
+static void sched_lock(void) {
+    while (__atomic_exchange_n((int*)&sched_spin, 1, __ATOMIC_ACQUIRE)) {
+        __asm__ volatile("pause" ::: "memory");
+    }
+}
+
+static void sched_unlock(void) {
+    __atomic_store_n((int*)&sched_spin, 0, __ATOMIC_RELEASE);
+}
+
+/* Process-context locked sections: raise the preempt gate too. */
+#define SCHED_ENTER_SAVE int _was_locked = sched_locked; sched_locked = 1; sched_lock()
+#define SCHED_LEAVE_RESTORE sched_unlock(); sched_locked = _was_locked
 
 void task_init(void) {
     current = NULL;
@@ -19,21 +86,31 @@ void task_init(void) {
     sched_locked = 0;
 }
 
-void task_sched(void) {
+static void task_reap_locked(void);
+static void task_sched_locked(void);
+
+static void task_sched_locked(void) {
 #if !defined(NO_REAP)
-    if (ready_head) task_reap();
+    if (ready_head) task_reap_locked();
 #endif
-    if (!ready_head || !current) return;
+    task_t *cur = task_current();
+    if (!ready_head || !cur) return;
     u32 tries = 0;
-    task_t *t = current->next;
+    task_t *t = cur->next;
     while (t && tries < 100) {
         if (t->state == TASK_RUNNABLE && t->rsp) {
-            current = t;
+            task_set_current(t);
             return;
         }
         t = t->next;
         tries++;
     }
+}
+
+void task_sched(void) {
+    SCHED_ENTER_SAVE;
+    task_sched_locked();
+    SCHED_LEAVE_RESTORE;
 }
 
 void task_yield(void) {
@@ -44,59 +121,70 @@ void task_yield(void) {
 }
 
 void task_preempt(void) {
-    if (!current || !ready_head || sched_locked) return;
+    task_t *cur = task_current();
+    if (!cur || !ready_head || sched_locked) return;
     u64 saved_rsp;
     __asm__ volatile("movq %%rsp, %0" : "=r"(saved_rsp));
-    current->rsp = saved_rsp;
+    cur->rsp = saved_rsp;
     task_sched();
-    __asm__ volatile("movq %0, %%rsp" : : "r"(current->rsp));
+    __asm__ volatile("movq %0, %%rsp" : : "r"(task_current()->rsp));
 }
 
 static void task_exit(void) {
-    if (current) current->state = TASK_DEAD;
+    task_t *me = task_current();
+    if (me) me->state = TASK_DEAD;
+    sched_locked = 1;               /* dead task never resumes: hold gate */
     while (1) {
-        task_t *t = ready_head;
+        task_t *t = NULL;
+        sched_lock();
+        task_t *h = ready_head;
+        if (h) {
+            u32 tries = 0;
+            task_t *c = h;
+            do {
+                if (c->state == TASK_RUNNABLE && c->rsp && c != me) { t = c; break; }
+                c = c->next;
+                tries++;
+            } while (c && c != h && tries < 132);
+        }
+        if (t) task_set_current(t);
+        sched_unlock();
         if (!t) { __asm__("cli; hlt"); }
-        u32 tries = 0;
-        while (t && tries < 100 && (!t->rsp || t->state != TASK_RUNNABLE)) {
-            t = t->next;
-            tries++;
-        }
-        if (t && t->state == TASK_RUNNABLE && t->rsp) {
-            current = t;
-            __asm__ volatile("movq %0, %%rsp" : : "r"(current->rsp) : "memory");
-            __asm__ volatile(
-                "popq %%rax\n"
-                "popq %%rcx\n"
-                "popq %%rdx\n"
-                "popq %%rbx\n"
-                "popq %%rbp\n"
-                "popq %%rsi\n"
-                "popq %%rdi\n"
-                "popq %%r8\n"
-                "popq %%r9\n"
-                "popq %%r10\n"
-                "popq %%r11\n"
-                "popq %%r12\n"
-                "popq %%r13\n"
-                "popq %%r14\n"
-                "popq %%r15\n"
-                "addq $8, %%rsp\n"
-                "iretq\n"
-                : : : "memory"
-            );
-        }
-        __asm__("pause");
+        __asm__ volatile("movq %0, %%rsp" : : "r"(t->rsp) : "memory");
+        __asm__ volatile(
+            "popq %%rax\n"
+            "popq %%rcx\n"
+            "popq %%rdx\n"
+            "popq %%rbx\n"
+            "popq %%rbp\n"
+            "popq %%rsi\n"
+            "popq %%rdi\n"
+            "popq %%r8\n"
+            "popq %%r9\n"
+            "popq %%r10\n"
+            "popq %%r11\n"
+            "popq %%r12\n"
+            "popq %%r13\n"
+            "popq %%r14\n"
+            "popq %%r15\n"
+            "addq $8, %%rsp\n"
+            "iretq\n"
+            : : : "memory"
+        );
     }
 }
 
 void task_exit_cleanup(void) {
     task_exit();
 }
-void task_reap(void) {
+
+/* Unlink DEAD tasks (never the caller's current).  Caller holds
+ * the spinlock.  Mirrors the original reap logic. */
+static void task_reap_locked(void) {
+    task_t *cur = task_current();
     task_t *t, *prev, *next, *w;
     int n, m;
-    if (!ready_head || !current) return;
+    if (!ready_head || !cur) return;
     /* Find true tail (node whose next == head); bounded. */
     prev = NULL;
     w = ready_head;
@@ -112,7 +200,7 @@ void task_reap(void) {
     for (n = 0; n < 132; n++) {
         if (!t) { ready_tail = prev; return; }
         next = t->next;
-        if (t->state == TASK_DEAD && t != current) {
+        if (t->state == TASK_DEAD && t != cur) {
             if (next == t) {
                 if (t->stack_addr) pmm_free(t->stack_addr);
                 pmm_free((u64)t);
@@ -136,11 +224,18 @@ void task_reap(void) {
     ready_tail = prev;
 }
 
+void task_reap(void) {
+    SCHED_ENTER_SAVE;
+    task_reap_locked();
+    SCHED_LEAVE_RESTORE;
+}
+
 void task_go(void (*entry)(void)) {
     task_t *t = (task_t*)pmm_alloc();
     if (!t) return;
 
     t->pid = next_pid++;
+    t->cpu = (u64)task_this_cpu();
     t->state = TASK_RUNNABLE;
     t->next = NULL;
     t->msg_head = t->msg_tail = NULL;
@@ -164,14 +259,17 @@ void task_go(void (*entry)(void)) {
         t->rsp = 0;
     }
 
+    SCHED_ENTER_SAVE;
     if (!ready_head) {
-        ready_head = ready_tail = current = t;
+        ready_head = ready_tail = t;
         t->next = t;
+        task_set_current(t);
     } else {
         ready_tail->next = t;
         t->next = ready_head;
         ready_tail = t;
     }
+    SCHED_LEAVE_RESTORE;
 }
 
 task_t *task_create(void (*entry)(void)) {
@@ -187,7 +285,7 @@ task_t *task_create(void (*entry)(void)) {
     u64 *sp = (u64*)(sp_addr + STACK_SIZE);
 
     *--sp = 0x10;                             // SS (GDT_DATA ring 0)
-    *--sp = sp_addr + STACK_SIZE;              // saved RSP = top of stack
+    *--sp = sp_addr + STACK_SIZE;             // saved RSP = top of stack
     *--sp = 0x202;                            // RFLAGS (IF=1)
     *--sp = 0x08;                             // CS (GDT_CODE64)
     *--sp = (u64)entry;                       // RIP
@@ -196,35 +294,27 @@ task_t *task_create(void (*entry)(void)) {
 
     t->rsp = (u64)sp;
     t->pid = next_pid++;
+    t->cpu = (u64)task_this_cpu();
     t->state = TASK_RUNNABLE;
     t->next = NULL;
     t->msg_head = t->msg_tail = NULL;
 
+    sched_lock();
     ready_tail->next = t;
     t->next = ready_head;
     ready_tail = t;
+    sched_unlock();
 
     sched_locked = was_locked;
     return t;
 }
 
 u64 task_get_pid(void) {
-    return current ? current->pid : 0;
+    task_t *c = task_current();
+    return c ? c->pid : 0;
 }
 
-
-/* Mark a task dead; task_reap() (via task_sched) frees its stack+struct.
-   Returns 0 ok, -1 no such pid, -2 cannot kill the running task. */
-int task_kill(u64 pid) {
-    task_t *t = task_find(pid);
-    if (!t) return -1;
-    if (t == current) return -2;
-    if (t->state == TASK_DEAD) return -3;
-    t->state = TASK_DEAD;
-    return 0;
-}
-
-task_t *task_find(u64 pid) {
+static task_t *task_find_locked(u64 pid) {
     task_t *t = ready_head;
     if (!t) return NULL;
     do {
@@ -234,6 +324,27 @@ task_t *task_find(u64 pid) {
     return NULL;
 }
 
+task_t *task_find(u64 pid) {
+    SCHED_ENTER_SAVE;
+    task_t *t = task_find_locked(pid);
+    SCHED_LEAVE_RESTORE;
+    return t;
+}
+
+/* Mark a task dead; task_reap() (via task_sched) frees its stack+struct.
+ * Returns 0 ok, -1 no such pid, -2 cannot kill the running task. */
+int task_kill(u64 pid) {
+    SCHED_ENTER_SAVE;
+    task_t *t = task_find_locked(pid);
+    int rc;
+    if (!t) rc = -1;
+    else if (t == task_current()) rc = -2;
+    else if (t->state == TASK_DEAD) rc = -3;
+    else { t->state = TASK_DEAD; rc = 0; }
+    SCHED_LEAVE_RESTORE;
+    return rc;
+}
+
 typedef struct msg {
     u64 from;
     u64 data[4];
@@ -241,50 +352,69 @@ typedef struct msg {
 } msg_t;
 
 int task_send(u64 pid, u64 a, u64 b, u64 c, u64 d) {
-    task_t *dst = task_find(pid);
-    if (!dst || dst->state != TASK_RUNNABLE) return -1;
     msg_t *m = kmalloc(sizeof(msg_t));
     if (!m) return -1;
-    m->from = task_get_pid();
     m->data[0] = a; m->data[1] = b; m->data[2] = c; m->data[3] = d;
     m->next = NULL;
-    if (!dst->msg_head) {
-        dst->msg_head = dst->msg_tail = m;
-    } else {
-        ((msg_t*)dst->msg_tail)->next = m;
-        dst->msg_tail = m;
+    SCHED_ENTER_SAVE;
+    task_t *dst = task_find_locked(pid);
+    int rc = 0;
+    if (!dst || dst->state != TASK_RUNNABLE) rc = -1;
+    else {
+        m->from = task_get_pid();
+        if (!dst->msg_head) {
+            dst->msg_head = dst->msg_tail = m;
+        } else {
+            ((msg_t*)dst->msg_tail)->next = m;
+            dst->msg_tail = m;
+        }
     }
-    return 0;
+    SCHED_LEAVE_RESTORE;
+    if (rc < 0) kfree(m);
+    return rc;
 }
 
 int task_recv(u64 *from, u64 *a, u64 *b, u64 *c, u64 *d) {
-    if (!current || !current->msg_head) return -1;
-    msg_t *m = (msg_t*)current->msg_head;
-    current->msg_head = m->next;
-    if (!current->msg_head) current->msg_tail = NULL;
-    if (from) *from = m->from;
-    if (a) *a = m->data[0];
-    if (b) *b = m->data[1];
-    if (c) *c = m->data[2];
-    if (d) *d = m->data[3];
-    kfree(m);
-    return 0;
+    SCHED_ENTER_SAVE;
+    task_t *cur = task_current();
+    msg_t *m = NULL;
+    int rc = -1;
+    if (cur && cur->msg_head) {
+        m = (msg_t*)cur->msg_head;
+        cur->msg_head = m->next;
+        if (!cur->msg_head) cur->msg_tail = NULL;
+        if (from) *from = m->from;
+        if (a) *a = m->data[0];
+        if (b) *b = m->data[1];
+        if (c) *c = m->data[2];
+        if (d) *d = m->data[3];
+        rc = 0;
+    }
+    SCHED_LEAVE_RESTORE;
+    if (m) kfree(m);
+    return rc;
 }
 
 void task_foreach(task_cb_t cb, void *ctx) {
-    if (!ready_head) return;
-    task_t *t = ready_head;
-    do {
-        cb(t->pid, t->state, ctx);
-        t = t->next;
-    } while (t != ready_head);
+    SCHED_ENTER_SAVE;
+    if (ready_head) {
+        task_t *t = ready_head;
+        do {
+            cb(t->pid, t->state, ctx);
+            t = t->next;
+        } while (t != ready_head);
+    }
+    SCHED_LEAVE_RESTORE;
 }
 
 u64 task_msg_count(u64 pid) {
-    task_t *t = task_find(pid);
-    if (!t || !t->msg_head) return 0;
+    SCHED_ENTER_SAVE;
+    task_t *t = task_find_locked(pid);
     u64 n = 0;
-    msg_t *m = (msg_t*)t->msg_head;
-    while (m) { n++; m = m->next; }
+    if (t && t->msg_head) {
+        msg_t *m = (msg_t*)t->msg_head;
+        while (m) { n++; m = m->next; }
+    }
+    SCHED_LEAVE_RESTORE;
     return n;
 }

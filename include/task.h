@@ -11,12 +11,15 @@ typedef struct task {
     u64 pid;
     u64 stack_addr;
     int state;
+    u64 cpu;                    /* home CPU (APIC id), set at create */
     struct task *next;
     void *msg_head;
     void *msg_tail;
 } task_t;
 
-extern task_t *current;
+extern task_t *current;         /* BSP mirror of cpu_current[bsp] */
+int task_this_cpu(void);
+task_t *task_current(void);
 void task_sched(void);
 void task_init(void);
 void task_go(void (*entry)(void));
