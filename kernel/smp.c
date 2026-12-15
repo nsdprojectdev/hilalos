@@ -181,9 +181,11 @@ int smp_start(void) {
 void smp_scan(void) {
     if (!started && smp_start() < 0) return;
     u32 bsp = apic_local_id();
+    static const u32 cands[] = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,130,131 };
     for (int i = 0; i < cpu_count; i++) {
         if (online[i]) continue;
-        for (u32 cand = 1; cand < 16 && !online[i]; cand++) {
+        for (unsigned ci = 0; ci < sizeof(cands)/sizeof(cands[0]) && !online[i]; ci++) {
+            u32 cand = cands[ci];
             if (cand == bsp) continue;
             ap_stage[i] = 0;
             ap_seen_id[i] = 0xFFFFFFFFu;

@@ -132,11 +132,11 @@ void apic_send_ipi(u32 dest, u8 vector) {
 }
 
 void apic_send_init(u32 dest) {
-    icr_send(dest, 0x00004500u);          /* INIT, assert (level) */
+    icr_send(dest, 0x0000C500u);          /* INIT, assert (level-triggered) */
 }
 
 void apic_send_init_deassert(u32 dest) {
-    icr_send(dest, 0x00000500u);          /* INIT, deassert */
+    icr_send(dest, 0x00008500u);          /* INIT, deassert (level-triggered) */
 }
 
 /* INIT/SIPI to all APICs except self (shorthand=2), dest ignored. */
