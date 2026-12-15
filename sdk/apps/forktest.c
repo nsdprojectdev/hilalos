@@ -53,6 +53,30 @@ int main(void) {
         }
     }
 
+    /* child fault: parent survives, wait status = 139 */
+    p = fork();
+    if (p == 0) {
+        volatile int *bad = (volatile int *)0;
+        *bad = 42;
+        _exit(0);
+    }
+    st = -1; w = wait(&st);
+    printf("J fault child wait=%d status=%d\n", w, st);
+    if (w != 2 || st != 139) fails++;
+
+    /* fd pool still sane after fault teardown */
+    {
+        int fd = open("NOTE.TXT", 0);
+        char b[4] = {0, 0, 0, 0};
+        if (fd < 0 || read(fd, b, 3) != 3 || b[0] != 'w' || b[1] != 'r' || b[2] != 'i') {
+            printf("K post-fault read failed\n");
+            fails++;
+        } else {
+            printf("K post-fault read=%s\n", b);
+        }
+        if (fd >= 0) close(fd);
+    }
+
     printf("G parent pid=%d done fails=%d\n", getpid(), fails);
     return fails;
 }

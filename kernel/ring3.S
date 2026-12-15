@@ -39,3 +39,29 @@ ring3_exit_asm:
     movq %rcx, %gs
     sti
     ret
+
+/* Resume the suspended fork parent from a fault handler.
+ * rdi points at a fabricated syscall_frame_t (static buffer filled
+ * from the saved parent frame); pops mirror the syscall exit path
+ * in isr_preempt.S, then iretq enters the parent in ring3.
+ * CR3 must already hold the parent PML4. */
+.global fork_resume_asm
+.type fork_resume_asm, @function
+fork_resume_asm:
+    movq %rdi, %rsp
+    popq %rax
+    popq %rcx
+    popq %rdx
+    popq %rbx
+    popq %rbp
+    popq %rsi
+    popq %rdi
+    popq %r8
+    popq %r9
+    popq %r10
+    popq %r11
+    popq %r12
+    popq %r13
+    popq %r14
+    popq %r15
+    iretq

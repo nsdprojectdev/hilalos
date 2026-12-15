@@ -113,7 +113,11 @@ static void ud_dump_all(u64 *hw) {
       for (int i = 0; i < 21; i++) { ser_putc(' '); ser_hex(*(u64*)((u64)(u64*)0x83F58 + i*8)); }
       ser_putc('\n'); }
 }
+static void fork_child_fault_exit(void);
+
 __attribute__((interrupt)) void isr_ud  (void *f) {
+    u64 *hw = (u64*)f;
+    if ((hw[1] & 3) == 3 && g_ring3_kernel_rsp) fork_child_fault_exit();
     ud_dump_all((u64*)f);
     (void)f; panic("UD");
 }
@@ -137,6 +141,7 @@ __attribute__((interrupt)) void isr_gp (void *f, u64 e) {
         ser_puts("UGP RIP="); ser_hex(hw[0]);
         ser_puts(" ERR="); ser_hex(e);
         ser_puts(" (user killed)\n");
+        fork_child_fault_exit();
         ring3_exit_asm();
     }
     { extern void ser_puts(const char *); extern void ser_hex(u64); extern void ser_putc(char);
@@ -188,6 +193,7 @@ __attribute__((interrupt)) void isr_pf (void *f, u64 e) {
         ser_puts(" CR2="); ser_hex(cr2);
         ser_puts(" (user killed)\n");
         ser_puts("UPF->K\n");
+        fork_child_fault_exit();
         ring3_exit_asm();
     }
     ud_dump_all((u64*)f);
@@ -341,9 +347,40 @@ static void load_cr3(u64 pml4) {
     __asm__ volatile("movq %0, %%cr3" :: "r"(pml4) : "memory");
 }
 
-/* A child fault exits to the CLI via ring3_exit_asm, abandoning
- * the suspended parent (the whole process tree is considered dead).
- * Clean up the dangling fork state before the next program load. */
+#define FORK_FAULT_STATUS 139  /* 128 + 11 (SIGSEGV-style), our convention */
+
+static syscall_frame_t fork_resume_buf;
+
+/* Tear down the exited/faulted child and prepare the parent resume
+ * frame (rax = child pid).  Shared by SYS_EXIT and fault paths. */
+static void fork_child_finish(int status) {
+    mm_proc_t *child = fork_child_proc;
+    int cslot = user_proc_slot(child);
+    fork_child_status = status;
+    fork_child_valid = 1;
+    fds_release_all(fd_pool[cslot]);
+    user_proc_dispose(child);
+    user_current = fork_parent_proc;
+    ufds = fd_pool[user_proc_slot(user_current)];
+    paging_set_user_pml4(user_current->pml4_phys);
+    load_cr3(user_current->pml4_phys);
+    fork_resume_buf = fork_parent_frame;
+    fork_resume_buf.rax = (u64)(cslot + 1); /* child pid */
+    fork_active = 0;
+    fork_child_proc = 0;
+}
+
+/* Child fault (PF/GP/UD): finish the child with FORK_FAULT_STATUS
+ * and resume the suspended parent instead of abandoning the tree.
+ * Returns only when the fault did not come from a fork child. */
+static void fork_child_fault_exit(void) {
+    if (!fork_active || user_current != fork_child_proc) return;
+    fork_child_finish(FORK_FAULT_STATUS);
+    fork_resume_asm(&fork_resume_buf);
+}
+
+/* Safety net for exits that bypass fork_child_fault_exit (rare):
+ * clean up dangling fork state before the next program load. */
 void fork_abandon_cleanup(void) {
     if (!fork_active) return;
     if (fork_child_proc) {
@@ -383,20 +420,8 @@ void isr_syscall_c(syscall_frame_t *frame) {
         case SYS_EXIT: {
             int code = (int)frame->rdi;
             if (fork_active && user_current == fork_child_proc) {
-                mm_proc_t *child = user_current;
-                int cslot = user_proc_slot(child);
-                fork_child_status = code;
-                fork_child_valid = 1;
-                fds_release_all(fd_pool[cslot]);
-                user_proc_dispose(child);
-                user_current = fork_parent_proc;
-                ufds = fd_pool[user_proc_slot(user_current)];
-                paging_set_user_pml4(user_current->pml4_phys);
-                load_cr3(user_current->pml4_phys);
-                *frame = fork_parent_frame;
-                frame->rax = (u64)(cslot + 1); /* child pid */
-                fork_active = 0;
-                fork_child_proc = 0;
+                fork_child_finish(code);
+                *frame = fork_resume_buf;
                 break; /* normal return resumes the parent */
             }
             if (g_ring3_kernel_rsp) ring3_exit_asm();
