@@ -18,6 +18,7 @@ int     ftruncate(int fd, off_t len);
 int     getpid(void);
 int     fork(void);
 int     wait(int *status);
+int     waitpid(int pid, int *status);
 int     execve(const char *path, char *const argv[], char *const envp[]);
 unsigned long gettick(void);
 int     getkey(void);

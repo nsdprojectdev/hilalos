@@ -63,11 +63,14 @@ int fork(void) {
     return (int)r;
 }
 
-int wait(int *status) {
-    long r = sc1(SYS_WAIT, 0);
+int waitpid(int pid, int *status) {
+    long r = sc3(SYS_WAIT, pid, (long)status, 0);
     if (r < 0) { errno = ECHILD; return -1; }
-    if (status) *status = (int)r;
-    return 2; /* single-child coroutine model: pid is always 2 */
+    return (int)r;
+}
+
+int wait(int *status) {
+    return waitpid(0, status);
 }
 
 int execve(const char *path, char *const argv[], char *const envp[]) {

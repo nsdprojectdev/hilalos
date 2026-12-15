@@ -1,6 +1,7 @@
 CC      = x86_64-linux-gnu-gcc
 CFLAGS  = -ffreestanding -nostdlib -nostdinc -fno-pic -fno-stack-protector \
-          -mno-red-zone -fno-asynchronous-unwind-tables -Os -Wall -Werror \
+          -mno-red-zone -mno-sse -mno-mmx -mno-80387 \
+          -fno-asynchronous-unwind-tables -Os -Wall -Werror \
           -I../libc/include -I../include
 LDFLAGS = -nostdlib -static -no-pie -Wl,-T,link.ld -Wl,--build-id=none
 BUILD   = ../build/sdk

@@ -2,6 +2,7 @@
 #define MM_H
 
 #include "hilalos.h"
+#include "syscall.h"
 
 /* User virtual layout */
 #define USER_HEAP_BASE   0x50000000ULL
@@ -23,20 +24,33 @@ typedef struct {
     u8 shm;             /* 0 = anonymous, else shm id + 1 */
 } mmap_region_t;
 
-typedef struct {
+typedef struct mm_proc {
     mmap_region_t regions[USER_MMAP_MAX];
     u64 mmap_next;
     u64 brk;
     u64 pml4_phys;
     int own_pml4;
+    /* Fork tree (nested coroutine model).  A process with an
+     * active_child is suspended inside its saved_frame while the
+     * child subtree runs; exited children remain as zombie
+     * skeletons in first_child list until wait() reaps them. */
+    struct mm_proc *parent;
+    struct mm_proc *first_child;
+    struct mm_proc *next_sibling;
+    struct mm_proc *active_child;
+    syscall_frame_t saved_frame;
+    int is_zombie;
+    int exit_status;
 } mm_proc_t;
 
 extern mm_proc_t *user_current;
 
-#define USER_PROC_MAX 4
+#define USER_PROC_MAX 16
 int user_proc_slot(mm_proc_t *p);
 mm_proc_t *user_proc_clone(mm_proc_t *parent);
 void user_proc_dispose(mm_proc_t *p);
+void user_proc_dispose_addr(mm_proc_t *p);
+void user_proc_free_slot(mm_proc_t *p);
 
 /* Current program break (heap end) of the active user process. */
 #define user_brk_cur (user_current->brk)

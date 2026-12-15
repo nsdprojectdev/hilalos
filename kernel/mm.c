@@ -8,7 +8,7 @@ static mm_proc_t proc_pool[USER_PROC_MAX] = {
     { .mmap_next = USER_MMAP_BASE, .brk = USER_HEAP_BASE,
       .pml4_phys = 0x300000ULL, .own_pml4 = 0 }, /* slot 0: master tables */
 };
-static int proc_inuse[USER_PROC_MAX] = { 1, 0, 0, 0 };
+static int proc_inuse[USER_PROC_MAX] = { 1 };
 mm_proc_t *user_current = &proc_pool[0];
 
 #define mmaps (user_current->regions)
@@ -238,6 +238,13 @@ mm_proc_t *user_proc_clone(mm_proc_t *parent) {
     *c = *parent;
     c->pml4_phys = npml4;
     c->own_pml4 = 1;
+    /* fork-tree fields start clean (*c inherited the parent's) */
+    c->parent = 0;
+    c->first_child = 0;
+    c->next_sibling = 0;
+    c->active_child = 0;
+    c->is_zombie = 0;
+    c->exit_status = 0;
     proc_inuse[slot] = 1;
     return c;
 }
@@ -245,7 +252,7 @@ mm_proc_t *user_proc_clone(mm_proc_t *parent) {
 /* Unmap p's shm regions (in its own tables), free its tables and
  * private data pages, and release the pool slot.  Activation
  * (user_current/CR3) is the caller's job. */
-void user_proc_dispose(mm_proc_t *p) {
+void user_proc_dispose_addr(mm_proc_t *p) {
     if (!p) return;
     u64 saved = paging_user_pml4();
     if (p->own_pml4) paging_set_user_pml4(p->pml4_phys);
@@ -269,6 +276,17 @@ void user_proc_dispose(mm_proc_t *p) {
         p->regions[i].used = 0;
         p->regions[i].shm = 0;
     }
+}
+
+/* Release the pool slot for reaping (slot 0, the initial
+ * process, is never recycled). */
+void user_proc_free_slot(mm_proc_t *p) {
     int s = user_proc_slot(p);
     if (s > 0) proc_inuse[s] = 0;
+}
+
+void user_proc_dispose(mm_proc_t *p) {
+    if (!p) return;
+    user_proc_dispose_addr(p);
+    user_proc_free_slot(p);
 }

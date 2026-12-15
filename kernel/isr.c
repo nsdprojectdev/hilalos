@@ -332,17 +332,12 @@ static void fds_release_all(ufd_ent_t *tab) {
     }
 }
 
-/* Coroutine fork state: one suspended parent + one running child.
- * The parent's syscall frame is saved verbatim; the child resumes
- * from a copy with rax=0 and, on exit, the parent frame is restored
- * with rax=child_pid through the normal syscall return path. */
-static mm_proc_t *fork_parent_proc;
-static mm_proc_t *fork_child_proc;
-static syscall_frame_t fork_parent_frame;
-static int fork_active;
-static int fork_child_status;
-static int fork_child_valid;
-
+/* Nested coroutine fork: per-process tree state lives in
+ * mm_proc_t (parent/first_child/active_child/saved_frame/zombie).
+ * Only the leaf of the active path runs; each ancestor is
+ * suspended in its saved_frame with active_child pointing down
+ * the path.  Exited children stay as zombie skeletons (address
+ * space already disposed) until wait() reaps their slot. */
 static void load_cr3(u64 pml4) {
     __asm__ volatile("movq %0, %%cr3" :: "r"(pml4) : "memory");
 }
@@ -351,50 +346,105 @@ static void load_cr3(u64 pml4) {
 
 static syscall_frame_t fork_resume_buf;
 
-/* Tear down the exited/faulted child and prepare the parent resume
- * frame (rax = child pid).  Shared by SYS_EXIT and fault paths. */
-static void fork_child_finish(int status) {
-    mm_proc_t *child = fork_child_proc;
-    int cslot = user_proc_slot(child);
-    fork_child_status = status;
-    fork_child_valid = 1;
-    fds_release_all(fd_pool[cslot]);
-    user_proc_dispose(child);
-    user_current = fork_parent_proc;
-    ufds = fd_pool[user_proc_slot(user_current)];
-    paging_set_user_pml4(user_current->pml4_phys);
-    load_cr3(user_current->pml4_phys);
-    fork_resume_buf = fork_parent_frame;
-    fork_resume_buf.rax = (u64)(cslot + 1); /* child pid */
-    fork_active = 0;
-    fork_child_proc = 0;
+static mm_proc_t *fork_root_of(mm_proc_t *p) {
+    while (p && p->parent) p = p->parent;
+    return p;
 }
 
-/* Child fault (PF/GP/UD): finish the child with FORK_FAULT_STATUS
- * and resume the suspended parent instead of abandoning the tree.
- * Returns only when the fault did not come from a fork child. */
+static void fork_link_child(mm_proc_t *parent, mm_proc_t *child) {
+    child->parent = parent;
+    child->next_sibling = parent->first_child;
+    parent->first_child = child;
+}
+
+static void fork_unlink(mm_proc_t *x) {
+    mm_proc_t *p = x->parent;
+    if (!p) return;
+    if (p->first_child == x) {
+        p->first_child = x->next_sibling;
+    } else {
+        mm_proc_t *s = p->first_child;
+        while (s && s->next_sibling != x) s = s->next_sibling;
+        if (s) s->next_sibling = x->next_sibling;
+    }
+    x->next_sibling = 0;
+}
+
+/* Finish exiting process x (parent must exist): release its fds,
+ * dispose its address space, leave a zombie skeleton linked under
+ * the parent, reparent x's own zombie children to the grandparent
+ * (POSIX orphan adoption, simplified to the grandparent), clear
+ * the parent's active/suspended state and prepare the resume
+ * frame (parent saved_frame copy with rax = x pid).  Returns the
+ * parent to resume. */
+static mm_proc_t *fork_finish_proc(mm_proc_t *x, int status) {
+    mm_proc_t *p = x->parent;
+    int xslot = user_proc_slot(x);
+    fds_release_all(fd_pool[xslot]);
+    user_proc_dispose_addr(x);
+    x->is_zombie = 1;
+    x->exit_status = status;
+    if (p) {
+        mm_proc_t *orph = x->first_child;
+        while (orph) {
+            mm_proc_t *nxt = orph->next_sibling;
+            orph->parent = p;
+            orph->next_sibling = p->first_child;
+            p->first_child = orph;
+            orph = nxt;
+        }
+        x->first_child = 0;
+        p->active_child = 0;
+        fork_resume_buf = p->saved_frame;
+        fork_resume_buf.rax = (u64)(xslot + 1); /* child pid */
+    }
+    return p;
+}
+
+/* Child fault (PF/GP/UD) at any depth: finish the faulting proc
+ * with FORK_FAULT_STATUS and resume its suspended parent instead
+ * of abandoning the tree.  Returns only when the fault did not
+ * come from a process with a parent. */
 static void fork_child_fault_exit(void) {
-    if (!fork_active || user_current != fork_child_proc) return;
-    fork_child_finish(FORK_FAULT_STATUS);
+    mm_proc_t *x = user_current;
+    if (!x || !x->parent) return;
+    mm_proc_t *p = fork_finish_proc(x, FORK_FAULT_STATUS);
+    user_current = p;
+    ufds = fd_pool[user_proc_slot(p)];
+    paging_set_user_pml4(p->pml4_phys);
+    load_cr3(p->pml4_phys);
     fork_resume_asm(&fork_resume_buf);
 }
 
+/* Dispose the fork tree under p (post-order: children first);
+ * the root slot itself is kept for reuse by exec3 reset. */
+static void fork_dispose_tree(mm_proc_t *p, int is_root) {
+    mm_proc_t *c = p->first_child;
+    while (c) {
+        mm_proc_t *nxt = c->next_sibling;
+        fork_dispose_tree(c, 0);
+        c = nxt;
+    }
+    p->first_child = 0;
+    p->active_child = 0;
+    fds_release_all(fd_pool[user_proc_slot(p)]);
+    user_proc_dispose_addr(p);
+    if (!is_root) user_proc_free_slot(p);
+    p->is_zombie = 0;
+    p->parent = 0;
+    p->next_sibling = 0;
+}
+
 /* Safety net for exits that bypass fork_child_fault_exit (rare):
- * clean up dangling fork state before the next program load. */
+ * tear down the whole tree of the current process before the
+ * next program load. */
 void fork_abandon_cleanup(void) {
-    if (!fork_active) return;
-    if (fork_child_proc) {
-        fds_release_all(fd_pool[user_proc_slot(fork_child_proc)]);
-        user_proc_dispose(fork_child_proc);
-    }
-    fork_child_proc = 0;
-    fork_active = 0;
-    fork_child_valid = 0;
-    if (fork_parent_proc) {
-        user_current = fork_parent_proc;
-        ufds = fd_pool[user_proc_slot(user_current)];
-        paging_set_user_pml4(user_current->pml4_phys);
-    }
+    if (!user_current) return;
+    mm_proc_t *root = fork_root_of(user_current);
+    fork_dispose_tree(root, 1);
+    user_current = root;
+    ufds = fd_pool[user_proc_slot(root)];
+    paging_set_user_pml4(paging_pml4_phys());
 }
 
 static int ufd_get(u64 fd) {
@@ -419,8 +469,13 @@ void isr_syscall_c(syscall_frame_t *frame) {
     switch (frame->rax) {
         case SYS_EXIT: {
             int code = (int)frame->rdi;
-            if (fork_active && user_current == fork_child_proc) {
-                fork_child_finish(code);
+            if (user_current && user_current->parent) {
+                mm_proc_t *x = user_current;
+                mm_proc_t *p = fork_finish_proc(x, code);
+                user_current = p;
+                ufds = fd_pool[user_proc_slot(p)];
+                paging_set_user_pml4(p->pml4_phys);
+                load_cr3(p->pml4_phys);
                 *frame = fork_resume_buf;
                 break; /* normal return resumes the parent */
             }
@@ -556,11 +611,15 @@ void isr_syscall_c(syscall_frame_t *frame) {
             frame->rax = (u64)(user_proc_slot(user_current) + 1);
             break;
         case SYS_FORK: {
-            if (fork_active) { frame->rax = (u64)-1; break; }
-            mm_proc_t *child = user_proc_clone(user_current);
+            mm_proc_t *me = user_current;
+            /* The running leaf never has an active child (it would
+             * be suspended); reject defensively.  Nested forks are
+             * fine: the child itself may fork again. */
+            if (me->active_child) { frame->rax = (u64)-1; break; }
+            mm_proc_t *child = user_proc_clone(me);
             if (!child) { frame->rax = (u64)-1; break; }
             int cslot = user_proc_slot(child);
-            int pslot = user_proc_slot(user_current);
+            int pslot = user_proc_slot(me);
             if (cslot < 0 || pslot < 0) {
                 user_proc_dispose(child);
                 frame->rax = (u64)-1;
@@ -571,10 +630,9 @@ void isr_syscall_c(syscall_frame_t *frame) {
                 if (fd_pool[cslot][i].used && fd_pool[cslot][i].f)
                     fd_pool[cslot][i].f->refcount++;
             }
-            fork_parent_frame = *frame;
-            fork_parent_proc = user_current;
-            fork_child_proc = child;
-            fork_active = 1;
+            me->saved_frame = *frame;
+            me->active_child = child;
+            fork_link_child(me, child);
             user_current = child;
             ufds = fd_pool[cslot];
             paging_set_user_pml4(child->pml4_phys);
@@ -582,14 +640,34 @@ void isr_syscall_c(syscall_frame_t *frame) {
             frame->rax = 0; /* child sees fork() == 0 */
             break;
         }
-        case SYS_WAIT:
-            if (fork_child_valid) {
-                frame->rax = (u64)(u32)fork_child_status;
-                fork_child_valid = 0;
-            } else {
+        case SYS_WAIT: {
+            /* rdi = pid to reap (0 = any zombie), rsi = status out
+             * (nullable).  Returns reaped pid or -1 (none ready).
+             * Non-blocking: callers poll (no SIGCHLD model yet). */
+            mm_proc_t *me = user_current;
+            u64 want = frame->rdi;
+            mm_proc_t *z = 0;
+            if (frame->rsi && !user_ok(frame->rsi, 4)) {
                 frame->rax = (u64)-1;
+                break;
+            }
+            for (mm_proc_t *c = me->first_child; c; c = c->next_sibling) {
+                if (!c->is_zombie) continue;
+                if (want && (u64)(user_proc_slot(c) + 1) != want) continue;
+                z = c;
+                break;
+            }
+            if (!z) { frame->rax = (u64)-1; break; }
+            {
+                int st = z->exit_status;
+                int zid = user_proc_slot(z) + 1;
+                fork_unlink(z);
+                user_proc_free_slot(z);
+                if (frame->rsi) *(int *)(unsigned long long)frame->rsi = st;
+                frame->rax = (u64)zid;
             }
             break;
+        }
         case SYS_EXECVE: {
             extern int elf_load_user(const char *path, u64 *entry, u64 *stack);
             char path[128];
