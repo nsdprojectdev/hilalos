@@ -1314,6 +1314,22 @@ static void cmd_mouse(int argc, char **argv) {
         ser_puts("  USB mouse pkts: "); ser_dec(pk); ser_putc('\n');
         ser_puts("  USB mouse polls: "); ser_dec(po); ser_putc('\n');
     }
+    {
+        extern void keyboard_stats(u32 *fill, u32 *isr_total, u32 *calls, u32 *caps);
+        extern volatile u32 kbd_usb_puts;
+        extern volatile u32 hid_kbd_reports;
+        extern u8 hid_kbd_lastrep[8];
+        u32 fill = 0, isr = 0, calls = 0, caps = 0;
+        keyboard_stats(&fill, &isr, &calls, &caps);
+        ser_puts("  Kbd buf fill: "); ser_dec(fill);
+        ser_puts(" isr: "); ser_dec(isr);
+        ser_puts(" usbputs: "); ser_dec(kbd_usb_puts);
+        ser_puts(" getc calls/caps: "); ser_dec(calls); ser_putc('/'); ser_dec(caps); ser_putc('\n');
+        ser_puts("  USB kbd reports: "); ser_dec(hid_kbd_reports);
+        ser_puts(" last:");
+        for (int i = 0; i < 8; i++) { ser_putc(' '); ser_hex(hid_kbd_lastrep[i]); }
+        ser_putc('\n');
+    }
     (void)argc; (void)argv;
 }
 

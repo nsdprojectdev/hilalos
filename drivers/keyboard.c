@@ -8,7 +8,12 @@
 static volatile u8 kbd_buf[KBD_BUF_SIZE];
 static volatile int kbd_head, kbd_tail;
 
+volatile u32 kbd_isr_total;
+volatile u32 kbd_getc_calls;
+volatile u32 kbd_getc_caps;
+
 void keyboard_isr(u8 scancode) {
+    kbd_isr_total++;
     int next = (kbd_head + 1) % KBD_BUF_SIZE;
     if (next != kbd_tail) {
         kbd_buf[kbd_head] = scancode;
@@ -59,11 +64,12 @@ char keyboard_getc(void) {
      * forever inside the prefix machine.  Legit sequences are at
      * most 3 bytes per key event. */
     int eaten = 0;
+    kbd_getc_calls++;
     while (1) {
         while (kbd_head == kbd_tail) { if (inb(0x64) & 1) { u8 sc = inb(0x60); keyboard_isr(sc); break; } task_yield(); }
         u8 sc = kbd_buf[kbd_tail];
         kbd_tail = (kbd_tail + 1) % KBD_BUF_SIZE;
-        if (++eaten > 32) return -1;
+        if (++eaten > 32) { kbd_getc_caps++; return -1; }
         { static int pdbg=0; if(!pdbg){pdbg=1;ser_puts("[P]");} }
         task_yield();
         /* Prefix machine: E0 = extended, F0 = break. */
@@ -115,4 +121,11 @@ char keyboard_getc(void) {
 int keyboard_init(void) {
     pic_unmask(1);
     return 0;
+}
+
+void keyboard_stats(u32 *fill, u32 *isr_total, u32 *calls, u32 *caps) {
+    if (fill) *fill = (u32)((kbd_head - kbd_tail + (int)KBD_BUF_SIZE) % (int)KBD_BUF_SIZE);
+    if (isr_total) *isr_total = kbd_isr_total;
+    if (calls) *calls = kbd_getc_calls;
+    if (caps) *caps = kbd_getc_caps;
 }

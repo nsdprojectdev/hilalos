@@ -419,8 +419,12 @@ u32 usb_mouse_dbg(u32 *pkts, u32 *polls) {
     if (polls) *polls = hid_mouse_polls;
     return (u32)hid_mouse_addr;
 }
+volatile u32 kbd_usb_puts;
+volatile u32 hid_kbd_reports;
+u8 hid_kbd_lastrep[8];
 static void kbd_put(u8 sc) {
     extern void keyboard_isr(u8 scancode);
+    kbd_usb_puts++;
     keyboard_isr(sc);
 }
 static u8 hid_map(u8 u) {
@@ -514,7 +518,11 @@ static void usb_kbd_task(void) {
     for (;;) {
         for (int i = 0; i < hid_kbd_count; i++) {
             int n = usb_intr_poll_addr(hid_kbds[i].addr, hid_kbds[i].ep, rep, sizeof(rep));
-            if (n >= 8) hid_handle_kbd(i, rep);
+            if (n >= 8) {
+                hid_kbd_reports++;
+                for (int b = 0; b < 8; b++) hid_kbd_lastrep[b] = rep[b];
+                hid_handle_kbd(i, rep);
+            }
         }
         task_yield();
     }
