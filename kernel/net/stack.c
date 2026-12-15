@@ -102,7 +102,18 @@ void net_init(void) {
             if (ip_pton(ipb, &nip) == 0) my_ip = nip;
         }
     }
-    ser_puts("NET: init ip=<TP-IP> mac=");
+    ser_puts("NET: init ip=");
+    { static const char *dots = ".";
+      u32 ip = my_ip;
+      for (int _oi = 3; _oi >= 0; _oi--) {
+          int o = (ip >> (_oi * 8)) & 0xFF;
+          char nb[4]; int ni = 0;
+          if (o == 0) nb[ni++] = '0';
+          while (o > 0) { nb[ni++] = (char)('0' + o % 10); o /= 10; }
+          while (ni > 0) ser_putc(nb[--ni]);
+          if (_oi) ser_puts(dots);
+      }
+      ser_puts(" mac="); }
     { const char *h = "0123456789ABCDEF";
       for (int _mi = 0; _mi < 6; _mi++) {
         ser_putc(h[(my_mac[_mi] >> 4) & 0xF]);

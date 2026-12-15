@@ -30,7 +30,7 @@
 #define BM_MAX_ENTRIES 12
 #define BM_STAGE_PAGES 256
 #define BM_MAX_IMAGE (1024 * 1024)
-#define BM_TFTP_SERVER 0xC0A8016Au // <NB-IP> (nb via direct cable, test PC <NB-IP>5)
+#define BM_TFTP_SERVER 0xC0A80102u /* 192.168.1.2 default PXE server; set per your LAN */
 #define BM_TFTP_FILE "boot.hbo"
 #define BM_ROW_H 32
 
@@ -347,7 +347,7 @@ static void bm_action_local(const char *name) {
 }
 
 static void bm_action_net(void) {
-    ser_puts("[PXE] boot from <NB-IP>:" BM_TFTP_FILE "\n");
+    ser_puts("[PXE] boot from 192.168.1.2:" BM_TFTP_FILE "\n");
     if (nic_count() == 0) {
         ser_puts("[boot] no NIC\n");
         return;
@@ -397,7 +397,7 @@ int bootmenu_netboot(void) {
     }
 
     ser_puts("[PXE] continuous network boot mode\n");
-    ser_puts("[PXE] target <NB-IP>:" BM_TFTP_FILE "  (any key = abort)\n");
+    ser_puts("[PXE] target 192.168.1.2:" BM_TFTP_FILE "  (any key = abort)\n");
     { extern u64 isr_get_tick(void);
       extern int keyboard_hasc(void); extern char keyboard_getc(void);
       ser_puts("[PXE] netboot in 3s (any key = CLI)...");
