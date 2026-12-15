@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sha256.h>
+#include <hmac.h>
 
 static int fails;
 
@@ -96,6 +97,51 @@ int main(void) {
         sha256_final(&c, d);
         check("million-a", d,
               "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    }
+
+    /* HMAC-SHA256 (RFC 4231 test cases 1, 2, 6) */
+    {
+        uint8_t d[32];
+        uint8_t k20[20];
+        memset(k20, 0x0b, 20);
+        hmac_sha256(k20, 20, (const uint8_t *)"Hi There", 8, d);
+        check("hmac-tc1", d,
+              "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+        hmac_sha256((const uint8_t *)"Jefe", 4,
+                    (const uint8_t *)"what do ya want for nothing?", 28, d);
+        check("hmac-tc2", d,
+              "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+        uint8_t k131[131];
+        memset(k131, 0xaa, sizeof(k131));
+        hmac_sha256(k131, sizeof(k131),
+                    (const uint8_t *)"Test Using Larger Than Block-Size Key - Hash Key First", 54, d);
+        check("hmac-tc6", d,
+              "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+    }
+
+    /* HKDF-SHA256 (RFC 5869 test case 1) */
+    {
+        uint8_t ikm[22], salt[13], info[10], okm[42];
+        for (int i = 0; i < 22; i++) ikm[i] = 0x0b;
+        for (int i = 0; i < 13; i++) salt[i] = (uint8_t)i;
+        for (int i = 0; i < 10; i++) info[i] = (uint8_t)(0xf0 + i);
+        if (hkdf_sha256(salt, 13, ikm, 22, info, 10, okm, 42) != 0) {
+            printf("FAIL hkdf-tc1 (rc)\n");
+            fails++;
+        } else {
+            char hx[85];
+            static const char hexd[] = "0123456789abcdef";
+            for (int i = 0; i < 42; i++) {
+                hx[i * 2] = hexd[okm[i] >> 4];
+                hx[i * 2 + 1] = hexd[okm[i] & 15];
+            }
+            hx[84] = 0;
+            int ok = strcmp(hx,
+                "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
+                "34007208d5b887185865") == 0;
+            printf("%s hkdf-tc1 %s\n", ok ? "PASS" : "FAIL", hx);
+            if (!ok) fails++;
+        }
     }
 
     printf("=== SHA-256 done fails=%d ===\n", fails);

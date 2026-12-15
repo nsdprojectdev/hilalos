@@ -5,7 +5,7 @@ CFLAGS  = -ffreestanding -nostdlib -nostdinc -fno-pic -fno-stack-protector \
           -Iinclude -I../include
 BUILD   = ../build/libc
 
-CSRC = syscall.c ipc.c string.c stdlib.c stdio.c sha256.c aes.c
+CSRC = syscall.c ipc.c string.c stdlib.c stdio.c sha256.c aes.c hmac.c
 OBJS = $(addprefix $(BUILD)/,$(CSRC:.c=.o)) $(BUILD)/crt0.o
 
 all: $(BUILD)/libc.a
