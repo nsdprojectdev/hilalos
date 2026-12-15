@@ -30,6 +30,11 @@
 #define SYS_WAIT     23
 #define SYS_EXECVE   24
 #define SYS_TRUNCATE 25
+#define SYS_SOCKET   26
+#define SYS_CONNECT  27
+#define SYS_SEND     28
+#define SYS_RECV     29
+#define SYS_DNS      30
 
 #define SYS_OPEN_CREAT 1
 

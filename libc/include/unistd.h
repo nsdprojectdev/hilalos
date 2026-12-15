@@ -25,6 +25,13 @@ int     getkey(void);
 int     sleep(unsigned int seconds);
 int     usleep(unsigned int usec);
 int     pipe(int fds[2]);
+int     inet_addr(const char *s);
+int     socket(void);
+int     connect(int fd, const char *ip, int port);
+int     connect_ip(int fd, unsigned int ip, int port);
+int     send(int fd, const void *buf, size_t len);
+int     recv(int fd, void *buf, size_t len, int timeout_ticks);
+int     dns_resolve_host(const char *name, unsigned int *out_ip);
 
 void    _exit(int status) __attribute__((noreturn));
 void   *sbrk(long inc);

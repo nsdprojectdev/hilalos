@@ -17,6 +17,15 @@ static long sc3(long n, long a, long b, long c) {
 
 static long sc1(long n, long a) { return sc3(n, a, 0, 0); }
 
+static long sc4(long n, long a, long b, long c, long d) {
+    long r;
+    __asm__ volatile("int $0x80"
+                     : "=a"(r)
+                     : "a"(n), "D"(a), "S"(b), "d"(c), "c"(d)
+                     : "r11", "memory");
+    return r;
+}
+
 ssize_t read(int fd, void *buf, size_t n) {
     long r = sc3(SYS_READ, fd, (long)buf, (long)n);
     if (r < 0) { errno = EBADF; return -1; }
@@ -143,4 +152,66 @@ void *sbrk(long inc) {
     }
     heap_cur = want;
     return old;
+}
+
+/* --- sockets (single-connection kernel TCP, HilalOS v1) --- */
+
+/* Parse dotted-quad IPv4 into the kernel's network-order u32.
+ * Returns (int)ip, or -1 on malformed input. */
+int inet_addr(const char *s) {
+    unsigned int v = 0, part = 0;
+    int parts = 0;
+    if (!s) return -1;
+    for (;;) {
+        char c = *s++;
+        if (c >= '0' && c <= '9') {
+            part = part * 10 + (unsigned)(c - '0');
+            if (part > 255) return -1;
+        } else if (c == '.' || c == 0) {
+            v = (v << 8) | part;
+            part = 0;
+            parts++;
+            if (c == 0) break;
+            if (parts >= 4) return -1;
+        } else {
+            return -1;
+        }
+    }
+    return parts == 4 ? (int)v : -1;
+}
+
+int socket(void) {
+    long r = sc1(SYS_SOCKET, 0);
+    if (r < 0) { errno = EINVAL; return -1; }
+    return (int)r;
+}
+
+int connect_ip(int fd, unsigned int ip, int port) {
+    long r = sc3(SYS_CONNECT, fd, (long)ip, port);
+    if (r < 0) { errno = EIO; return -1; }
+    return (int)r;
+}
+
+int connect(int fd, const char *ip, int port) {
+    int v = inet_addr(ip);
+    if (v == -1) { errno = EINVAL; return -1; }
+    return connect_ip(fd, (unsigned int)v, port);
+}
+
+int send(int fd, const void *buf, size_t len) {
+    long r = sc3(SYS_SEND, fd, (long)buf, (long)len);
+    if (r < 0) { errno = EIO; return -1; }
+    return (int)r;
+}
+
+int recv(int fd, void *buf, size_t len, int timeout_ticks) {
+    long r = sc4(SYS_RECV, fd, (long)buf, (long)len, timeout_ticks);
+    if (r < 0) { errno = EIO; return -1; }
+    return (int)r;
+}
+
+int dns_resolve_host(const char *name, unsigned int *out_ip) {
+    long r = sc3(SYS_DNS, (long)name, (long)out_ip, 0);
+    if (r < 0) { errno = EIO; return -1; }
+    return (int)r;
 }

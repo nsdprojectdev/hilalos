@@ -12,6 +12,7 @@
 #include "paging.h"
 #include "pmm.h"
 #include "mm.h"
+#include "net.h"
 #include "ipc.h"
 #include "vfs.h"
 
@@ -276,6 +277,7 @@ static int user_strcpy(char *dst, u64 uaddr, u64 max) {
 #define FD_FILE   0
 #define FD_PIPE_R 1
 #define FD_PIPE_W 2
+#define FD_SOCK   3
 
 /* Open-file object shared across fork (POSIX: inherited fds share
  * the same file description and offset).  fd entries point at
@@ -295,6 +297,7 @@ typedef struct {
 } ufd_ent_t;
 
 static ufile_t ufile_pool[16];
+static int sock_in_use;   /* kernel TCP is single-connection (v1) */
 static ufd_ent_t fd_pool[USER_PROC_MAX][UFDS];
 static ufd_ent_t *ufds = fd_pool[0]; /* active process fd table */
 
@@ -319,6 +322,7 @@ static void ufile_release(ufile_t *f) {
     if (--f->refcount > 0) return;
     if (f->type == FD_PIPE_R) ipc_pipe_close(f->pipe, 0);
     else if (f->type == FD_PIPE_W) ipc_pipe_close(f->pipe, 1);
+    else if (f->type == FD_SOCK) { tcp_close(); sock_in_use = 0; }
     f->used = 0;
     f->refcount = 0;
 }
@@ -454,6 +458,43 @@ static int ufd_get(u64 fd) {
     return ufds[i].used ? i : -1;
 }
 
+/* Socket send/recv helpers over the kernel's single TCP
+ * connection.  send: loop tcp_send in 256B chunks from user
+ * memory.  recv: loop tcp_recv until len filled, short read,
+ * timeout, or error.  Return byte count or -1. */
+static int sock_send_user(u64 buf, u64 len) {
+    u64 total = 0;
+    while (total < len) {
+        u32 chunk = (len - total > 256) ? 256 : (u32)(len - total);
+        u8 kb[256];
+        if (!user_ok(buf + total, chunk))
+            return total ? (int)total : -1;
+        for (u32 j = 0; j < chunk; j++) kb[j] = ((u8 *)(unsigned long long)buf)[total + j];
+        if (tcp_send(kb, chunk) != 0)
+            return total ? (int)total : -1;
+        total += chunk;
+    }
+    return (int)total;
+}
+
+static int sock_recv_user(u64 buf, u64 len, u32 timeout_ticks) {
+    u64 total = 0;
+    while (total < len) {
+        u32 chunk = (len - total > 256) ? 256 : (u32)(len - total);
+        u8 kb[256];
+        int r;
+        if (!user_ok(buf + total, chunk)) return -1;
+        r = tcp_recv(kb, chunk, timeout_ticks);
+        if (r < 0) return total ? (int)total : -1;
+        if (r == 0) break;
+        for (int j = 0; j < r; j++)
+            ((u8 *)(unsigned long long)buf)[total + j] = kb[j];
+        total += (u64)r;
+        if ((u32)r < chunk) break;
+    }
+    return (int)total;
+}
+
 /* Called before loading a new ring3 program: drop its fd table and all
  * IPC objects so a crashed app cannot leak pipes/queues/segments. */
 void user_fds_reset(void) {
@@ -494,6 +535,11 @@ void isr_syscall_c(syscall_frame_t *frame) {
             } else {
                 int i = ufd_get(fd);
                 if (i < 0) { frame->rax = (u64)-1; break; }
+                if (ufds[i].f->type == FD_SOCK) {
+                    int r = sock_send_user(buf, len);
+                    frame->rax = (r < 0) ? (u64)-1 : (u64)r;
+                    break;
+                }
                 if (len > 256) len = 256;
                 if (!user_ok(buf, len)) { frame->rax = (u64)-1; break; }
                 if (ufds[i].f->type == FD_PIPE_W) {
@@ -526,6 +572,11 @@ void isr_syscall_c(syscall_frame_t *frame) {
             } else {
                 int i = ufd_get(fd);
                 if (i < 0) { frame->rax = (u64)-1; break; }
+                if (ufds[i].f->type == FD_SOCK) {
+                    int r = sock_recv_user(buf, len, 500);
+                    frame->rax = (r < 0) ? (u64)-1 : (u64)r;
+                    break;
+                }
                 if (len > 256) len = 256;
                 if (ufds[i].f->type == FD_PIPE_R) {
                     int r = ipc_pipe_read(ufds[i].f->pipe, (u8*)buf, (u32)len);
@@ -592,6 +643,62 @@ void isr_syscall_c(syscall_frame_t *frame) {
             if (i < 0 || ufds[i].f->type != FD_FILE) { frame->rax = (u64)-1; break; }
             frame->rax = (vfs_truncate(ufds[i].f->name, (u32)frame->rsi) == 0)
                              ? 0 : (u64)-1;
+            break;
+        }
+        case SYS_SOCKET: {
+            int slot = -1;
+            if (sock_in_use) { frame->rax = (u64)-1; break; }
+            for (int i = 0; i < UFDS; i++) if (!ufds[i].used) { slot = i; break; }
+            if (slot < 0) { frame->rax = (u64)-1; break; }
+            {
+                ufile_t *f = ufile_alloc();
+                if (!f) { frame->rax = (u64)-1; break; }
+                f->type = FD_SOCK;
+                f->pipe = 0;
+                ufds[slot].f = f;
+                ufds[slot].used = 1;
+                sock_in_use = 1;
+                frame->rax = (u64)(slot + 3);
+            }
+            break;
+        }
+        case SYS_CONNECT: {
+            int i = ufd_get(frame->rdi);
+            if (i < 0 || ufds[i].f->type != FD_SOCK) { frame->rax = (u64)-1; break; }
+            frame->rax = (tcp_connect((u32)frame->rsi, (u16)frame->rdx) == 0)
+                             ? 0 : (u64)-1;
+            break;
+        }
+        case SYS_SEND: {
+            int i = ufd_get(frame->rdi);
+            if (i < 0 || ufds[i].f->type != FD_SOCK) { frame->rax = (u64)-1; break; }
+            {
+                int r = sock_send_user(frame->rsi, frame->rdx);
+                frame->rax = (r < 0) ? (u64)-1 : (u64)r;
+            }
+            break;
+        }
+        case SYS_RECV: {
+            int i = ufd_get(frame->rdi);
+            if (i < 0 || ufds[i].f->type != FD_SOCK) { frame->rax = (u64)-1; break; }
+            {
+                u32 to = frame->rcx ? (u32)frame->rcx : 500;
+                int r = sock_recv_user(frame->rsi, frame->rdx, to);
+                frame->rax = (r < 0) ? (u64)-1 : (u64)r;
+            }
+            break;
+        }
+        case SYS_DNS: {
+            char name[128];
+            u32 ip = 0;
+            if (user_strcpy(name, frame->rdi, 127) < 0) { frame->rax = (u64)-1; break; }
+            if (!frame->rsi || !user_ok(frame->rsi, 4)) { frame->rax = (u64)-1; break; }
+            if (dns_resolve(name, net_dns_server(), &ip, 300) != 0) {
+                frame->rax = (u64)-1;
+                break;
+            }
+            *(u32 *)(unsigned long long)frame->rsi = ip;
+            frame->rax = 0;
             break;
         }
         case SYS_SLEEP: {
