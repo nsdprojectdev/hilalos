@@ -197,7 +197,12 @@ static void task_sched_locked(void) {
         t = t->next;
         tries++;
     }
-    /* nothing homed runnable: steal the first runnable task */
+    /* Steal fallback DISABLED (allow_steal=0): with stealing on,
+     * boot tasks pid1-3 intermittently vanish (reaped without
+     * state writes hardened by watchpoint tests) and, combined
+     * with the AP LAPIC timer, GP faults storm during bring-up.
+     * Affinity dispatch works; revisit with hardware
+     * watchpoints on task state/next fields.  See PORTING/DURUM. */
     t = task_pick_locked(me, cur, 0);
     if (t) task_set_current(t);
 }
