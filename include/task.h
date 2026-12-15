@@ -18,8 +18,11 @@ typedef struct task {
 } task_t;
 
 extern task_t *current;         /* BSP mirror of cpu_current[bsp] */
+extern u64 cpu_run_counts[256]; /* diagnostic per-CPU counters */
 int task_this_cpu(void);
 task_t *task_current(void);
+task_t *task_pick_for_cpu(int cpu);
+void task_ap_resume(task_t *t);
 void task_sched(void);
 void task_init(void);
 void task_go(void (*entry)(void));

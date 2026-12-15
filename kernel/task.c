@@ -2,20 +2,26 @@
 #include "pmm.h"
 #include "kmalloc.h"
 #include "apic.h"
+#include "smp.h"
 
 void task_yield_asm(void);
+void task_ap_resume_asm(task_t *t, u64 *saved_rsp);
+void task_ap_return_asm(u64 saved_rsp);
+extern volatile u64 tick;
 
 #define STACK_SIZE  32768 /* remote reply path alone needs ~5.3KB (pkt+udp_tx+ip_tx frames) */
 
 /* ------------------------------------------------------------------ *
- * Scheduler state.
+ * Scheduler state (stage 2: tasks actually run on APs).
  *
- * One global circular ready list guarded by sched_spin.  The
- * running task per CPU lives in cpu_current[] indexed by APIC id.
- * `current` is kept as a mirror of the BSP's running task because
- * the preempt/yield asm (isr_preempt.S) reads it on the BSP timer
- * path; BSP switches update both.  APs have no PIT timer, so the
- * asm paths that read `current` only ever run on the BSP today.
+ * One global circular ready list guarded by sched_spin.  Each
+ * task has a home CPU (t->cpu, APIC id) assigned at create time
+ * (least loaded online CPU).  A CPU may dispatch only tasks whose
+ * home is itself and which are not already running elsewhere
+ * (strict affinity; no migration yet).  cpu_current[apic_id]
+ * names the running task per CPU; `current` mirrors the BSP's
+ * for the preempt/yield asm, which now asks task_current()
+ * directly so it is correct on every CPU.
  *
  * Locking: sched_lock() is a plain spinlock.  Because timer
  * preemption on the BSP is gated only by the `sched_locked` flag,
@@ -27,7 +33,7 @@ void task_yield_asm(void);
  * and never re-acquire it.
  * ------------------------------------------------------------------ */
 
-task_t *current;                 /* BSP mirror (see above) */
+task_t *current;                 /* BSP mirror of cpu_current[bsp] */
 task_t *ready_head;
 static task_t *ready_tail;
 static u64 next_pid = 1;
@@ -37,6 +43,8 @@ int sched_locked;
 static task_t *cpu_current[TASK_CPU_MAX];
 static volatile int sched_spin;
 static int bsp_id_cached = -1;
+static u64 ap_saved_rsp[TASK_CPU_MAX];   /* AP idle-loop stack to return to */
+u64 cpu_run_counts[TASK_CPU_MAX];        /* test/diagnostic: increments per CPU */
 
 int task_this_cpu(void) {
     if (!apic_is_enabled()) return bsp_id_cached >= 0 ? bsp_id_cached : 0;
@@ -75,15 +83,76 @@ static void sched_unlock(void) {
     __atomic_store_n((int*)&sched_spin, 0, __ATOMIC_RELEASE);
 }
 
-/* Process-context locked sections: raise the preempt gate too. */
-#define SCHED_ENTER_SAVE int _was_locked = sched_locked; sched_locked = 1; sched_lock()
-#define SCHED_LEAVE_RESTORE sched_unlock(); sched_locked = _was_locked
+/* Process-context locked sections on the BSP: raise the preempt
+ * gate too (the timer IRQ must not nest a second sched while the
+ * spinlock is held).  On APs there is no timer preempt to nest,
+ * and touching the global flag from an AP would race the BSP's
+ * own save/restore (stuck-1 preempt disable) — so only the BSP
+ * plays with sched_locked; AP sections just spin briefly. */
+#define SCHED_ENTER_SAVE \
+    int _was_locked = sched_locked; \
+    if (task_this_cpu() == task_bsp_id()) sched_locked = 1; \
+    sched_lock()
+#define SCHED_LEAVE_RESTORE \
+    sched_unlock(); \
+    if (task_this_cpu() == task_bsp_id()) sched_locked = _was_locked
 
 void task_init(void) {
     current = NULL;
     ready_head = NULL;
     ready_tail = NULL;
     sched_locked = 0;
+}
+
+/* ------------------------------------------------------------ *
+ * Picking rules (spinlock held).
+ * A task may be dispatched on `cpu` iff: home is cpu, state is
+ * RUNNABLE with a saved rsp, it is not running on any CPU
+ * (cpu_current scan), and it is not the excluded task.
+ * ------------------------------------------------------------ */
+static int task_is_running_locked(task_t *t) {
+    for (int i = 0; i < TASK_CPU_MAX; i++)
+        if (cpu_current[i] == t) return 1;
+    return 0;
+}
+
+static task_t *task_pick_locked(int cpu, task_t *exclude) {
+    if (!ready_head) return NULL;
+    task_t *t = ready_head;
+    do {
+        if (t != exclude && t->state == TASK_RUNNABLE && t->rsp &&
+            (int)t->cpu == cpu && !task_is_running_locked(t))
+            return t;
+        t = t->next;
+    } while (t != ready_head);
+    return NULL;
+}
+
+/* Home CPU for a new task: least loaded online CPU (BSP wins
+ * ties).  Caller holds the spinlock.  Falls back to BSP when
+ * SMP is not up yet. */
+static int task_pick_home_locked(void) {
+    u32 ids[16];
+    int n = smp_online_apic_ids(ids, 16);
+    int bsp = task_bsp_id();
+    if (n <= 0) return bsp;
+    int best = bsp, best_load = -1;
+    for (int i = 0; i < n; i++) {
+        int load = 0;
+        if (ready_head) {
+            task_t *t = ready_head;
+            do {
+                if ((int)t->cpu == (int)ids[i] && t->state != TASK_DEAD) load++;
+                t = t->next;
+            } while (t != ready_head);
+        }
+        if (best_load < 0 || load < best_load ||
+            (load == best_load && (int)ids[i] == bsp)) {
+            best = (int)ids[i];
+            best_load = load;
+        }
+    }
+    return best;
 }
 
 static void task_reap_locked(void);
@@ -95,10 +164,12 @@ static void task_sched_locked(void) {
 #endif
     task_t *cur = task_current();
     if (!ready_head || !cur) return;
+    int me = task_this_cpu();
     u32 tries = 0;
     task_t *t = cur->next;
-    while (t && tries < 100) {
-        if (t->state == TASK_RUNNABLE && t->rsp) {
+    while (t && tries < 132) {
+        if (t->state == TASK_RUNNABLE && t->rsp &&
+            (int)t->cpu == me && !task_is_running_locked(t)) {
             task_set_current(t);
             return;
         }
@@ -130,47 +201,50 @@ void task_preempt(void) {
     __asm__ volatile("movq %0, %%rsp" : : "r"(task_current()->rsp));
 }
 
+/* Switch to t's saved frame (pop regs + iretq).  Never returns. */
+static void __attribute__((noreturn)) task_switch_to(task_t *t) {
+    __asm__ volatile("movq %0, %%rsp" : : "r"(t->rsp) : "memory");
+    __asm__ volatile(
+        "popq %%rax\n"
+        "popq %%rcx\n"
+        "popq %%rdx\n"
+        "popq %%rbx\n"
+        "popq %%rbp\n"
+        "popq %%rsi\n"
+        "popq %%rdi\n"
+        "popq %%r8\n"
+        "popq %%r9\n"
+        "popq %%r10\n"
+        "popq %%r11\n"
+        "popq %%r12\n"
+        "popq %%r13\n"
+        "popq %%r14\n"
+        "popq %%r15\n"
+        "addq $8, %%rsp\n"
+        "iretq\n"
+        : : : "memory"
+    );
+    __builtin_unreachable();
+}
+
 static void task_exit(void) {
     task_t *me = task_current();
+    int mycpu = task_this_cpu();
     if (me) me->state = TASK_DEAD;
     sched_locked = 1;               /* dead task never resumes: hold gate */
-    while (1) {
+    for (;;) {
         task_t *t = NULL;
         sched_lock();
-        task_t *h = ready_head;
-        if (h) {
-            u32 tries = 0;
-            task_t *c = h;
-            do {
-                if (c->state == TASK_RUNNABLE && c->rsp && c != me) { t = c; break; }
-                c = c->next;
-                tries++;
-            } while (c && c != h && tries < 132);
-        }
+        t = task_pick_locked(mycpu, me);
         if (t) task_set_current(t);
         sched_unlock();
-        if (!t) { __asm__("cli; hlt"); }
-        __asm__ volatile("movq %0, %%rsp" : : "r"(t->rsp) : "memory");
-        __asm__ volatile(
-            "popq %%rax\n"
-            "popq %%rcx\n"
-            "popq %%rdx\n"
-            "popq %%rbx\n"
-            "popq %%rbp\n"
-            "popq %%rsi\n"
-            "popq %%rdi\n"
-            "popq %%r8\n"
-            "popq %%r9\n"
-            "popq %%r10\n"
-            "popq %%r11\n"
-            "popq %%r12\n"
-            "popq %%r13\n"
-            "popq %%r14\n"
-            "popq %%r15\n"
-            "addq $8, %%rsp\n"
-            "iretq\n"
-            : : : "memory"
-        );
+        if (t) task_switch_to(t);
+        if (mycpu != task_bsp_id())
+            task_ap_return_asm(ap_saved_rsp[mycpu & 0xFF]);
+        /* BSP with no successor: keep scanning (tasks may wake
+         * via interrupts); back off briefly between attempts. */
+        u64 t0 = tick;
+        while (tick - t0 < 2) __asm__ volatile("pause" ::: "memory");
     }
 }
 
@@ -235,7 +309,6 @@ void task_go(void (*entry)(void)) {
     if (!t) return;
 
     t->pid = next_pid++;
-    t->cpu = (u64)task_this_cpu();
     t->state = TASK_RUNNABLE;
     t->next = NULL;
     t->msg_head = t->msg_tail = NULL;
@@ -260,6 +333,7 @@ void task_go(void (*entry)(void)) {
     }
 
     SCHED_ENTER_SAVE;
+    t->cpu = (u64)task_pick_home_locked();
     if (!ready_head) {
         ready_head = ready_tail = t;
         t->next = t;
@@ -294,12 +368,12 @@ task_t *task_create(void (*entry)(void)) {
 
     t->rsp = (u64)sp;
     t->pid = next_pid++;
-    t->cpu = (u64)task_this_cpu();
     t->state = TASK_RUNNABLE;
     t->next = NULL;
     t->msg_head = t->msg_tail = NULL;
 
     sched_lock();
+    t->cpu = (u64)task_pick_home_locked();
     ready_tail->next = t;
     t->next = ready_head;
     ready_tail = t;
@@ -417,4 +491,24 @@ u64 task_msg_count(u64 pid) {
     }
     SCHED_LEAVE_RESTORE;
     return n;
+}
+
+/* ------------------------------------------------------------ *
+ * AP dispatch (called from smp.c ap_entry64 loop).
+ * ------------------------------------------------------------ */
+
+/* Pick and claim the next task homed on this AP (or NULL). */
+task_t *task_pick_for_cpu(int cpu) {
+    SCHED_ENTER_SAVE;
+    task_t *t = task_pick_locked(cpu, NULL);
+    if (t) task_set_current(t);
+    SCHED_LEAVE_RESTORE;
+    return t;
+}
+
+/* Switch to t on this AP.  Returns only after t exits with no
+ * successor here (via task_ap_return_asm in task_exit). */
+void task_ap_resume(task_t *t) {
+    int me = task_this_cpu();
+    task_ap_resume_asm(t, &ap_saved_rsp[me & 0xFF]);
 }

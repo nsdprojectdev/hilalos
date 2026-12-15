@@ -2,6 +2,7 @@
 .code64
 
 .extern current
+.extern task_current
 .extern tick
 .extern irq_eoi
 .extern task_sched
@@ -60,13 +61,13 @@ task_yield_asm:
     addq $168, %r10
     movq %r10, 152(%rsp)
 
-    movq current(%rip), %rax
+    call task_current
     movq %rsp, (%rax)         # current->rsp = RSP
 
     movq $0, sched_locked(%rip)   # unlock so new task can yield
     call task_sched           # task switch (may change current)
 
-    movq current(%rip), %rax
+    call task_current
     movq (%rax), %rsp         # RSP = new current->rsp
     jmp .restore
 
@@ -117,7 +118,8 @@ isr_timer_preempt:
     ja 2f
     movq tick(%rip), %rdi
     movq 168(%rsp), %rsi           # interrupted RIP (CPU push)
-    movq current(%rip), %r10
+    call task_current
+    movq %rax, %r10
     test %r10, %r10
     jz 2f
     movq (%r10), %rdx              # current->rsp (previous save)
@@ -134,7 +136,8 @@ isr_timer_preempt:
     movq %rax, (%r9,%r8)           # [0] tick
     movq 168(%rsp), %rax
     movq %rax, 8(%r9,%r8)          # [1] interrupted RIP (CPU push)
-    movq current(%rip), %r10       # reload: r10 was clobbered by call timer_trace
+    call task_current
+    movq %rax, %r10       # reload: r10 was clobbered by call timer_trace
     movq (%r10), %rax
     movq %rax, 16(%r9,%r8)         # [2] current->rsp before save
     movq 152(%rsp), %rax
@@ -146,7 +149,8 @@ isr_timer_preempt:
     jnz 3f
     movq tick(%rip), %rdi
     movq 168(%rsp), %rsi           # interrupted RIP (CPU push)
-    movq current(%rip), %r10
+    call task_current
+    movq %rax, %r10
     test %r10, %r10
     jz 3f
     movq (%r10), %rdx              # current->rsp (previous save)
@@ -158,12 +162,12 @@ isr_timer_preempt:
     cmpq $0, sched_locked(%rip)
     jne .restore
 
-    movq current(%rip), %rax
+    call task_current
     test %rax, %rax
     jz .restore
     movq %rsp, (%rax)         # current->rsp = rsp
     call task_sched
-    movq current(%rip), %rax
+    call task_current
     movq (%rax), %rsp
     testq %rsp, %rsp
     jz .restore_bad
@@ -259,3 +263,36 @@ isr_syscall_entry:
     popq %r14
     popq %r15
     iretq
+
+# ---- AP task switching (stage 2) -------------------------------------
+# task_ap_resume_asm(t, &saved_rsp_cell):
+#   save AP idle-loop rsp, switch to t's saved frame, iretq into t.
+#   Returns only via task_ap_return_asm after t exits with no
+#   successor on this CPU.
+.global task_ap_resume_asm
+task_ap_resume_asm:
+    movq %rsp, (%rsi)         # save idle-loop rsp (retaddr cell on top)
+    movq (%rdi), %rsp         # t->rsp
+    popq %rax
+    popq %rcx
+    popq %rdx
+    popq %rbx
+    popq %rbp
+    popq %rsi
+    popq %rdi
+    popq %r8
+    popq %r9
+    popq %r10
+    popq %r11
+    popq %r12
+    popq %r13
+    popq %r14
+    popq %r15
+    addq $8, %rsp             # skip flag
+    iretq
+
+# task_ap_return_asm(saved_rsp): back to the AP idle loop.
+.global task_ap_return_asm
+task_ap_return_asm:
+    movq %rdi, %rsp
+    ret

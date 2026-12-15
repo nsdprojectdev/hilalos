@@ -4,6 +4,7 @@
 #include "apic.h"
 #include "idt.h"
 #include "paging.h"
+#include "task.h"
 
 #define SMP_MAX_CPUS   8
 #define AP_TRAMP_BASE  LOWMEM_SMP_TRAMPOLINE_ADDR
@@ -118,7 +119,18 @@ void ap_entry64(u64 cpu) {
     if (idx >= 0) { ap_stage[idx] = 4; ap_seen_id[idx] = id; }
     for (int i = 0; i < cpu_count; i++)
         if (i == idx || cpu_apic_ids[i] == id) online[i] = 1;
-    for (;;) __asm__ volatile("sti; hlt");
+    /* Stage 2: run homed tasks on this AP.  Dispatch picks under
+     * the scheduler spinlock; idle polls back off by 2 ticks so
+     * the AP does not hammer the lock against the BSP. */
+    for (;;) {
+        task_t *t = task_pick_for_cpu((int)id);
+        if (t) {
+            task_ap_resume(t);
+            continue;
+        }
+        u64 t0 = tick;
+        while (tick - t0 < 2) __asm__ volatile("pause" ::: "memory");
+    }
 }
 
 int smp_start(void) {
@@ -242,6 +254,17 @@ int smp_online_count(void) {
     int n = 0;
     for (int i = 0; i < cpu_count; i++)
         if (online[i]) n++;
+    return n;
+}
+
+/* APIC ids of online CPUs (BSP first when present). */
+int smp_online_apic_ids(u32 *out, int max) {
+    int n = 0;
+    u32 bsp = apic_is_enabled() ? apic_local_id() : 0;
+    for (int i = 0; i < cpu_count && n < max; i++)
+        if (online[i] && cpu_apic_ids[i] == bsp) out[n++] = cpu_apic_ids[i];
+    for (int i = 0; i < cpu_count && n < max; i++)
+        if (online[i] && cpu_apic_ids[i] != bsp) out[n++] = cpu_apic_ids[i];
     return n;
 }
 

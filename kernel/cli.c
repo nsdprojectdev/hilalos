@@ -801,7 +801,36 @@ static void cmd_pkg(int argc, char **argv) {
     ser_puts("usage: pkg [list|store|install <file.hlp>|remove <name>]\n");
 }
 
+/* SMP dispatch self-test: busy tasks homed across online CPUs;
+ * each increment lands in cpu_run_counts[own cpu]. */
+static void smp_load_entry(void) {
+    for (volatile int i = 0; i < 30000000; i++)
+        cpu_run_counts[task_this_cpu() & 0xFF]++;
+    task_exit_cleanup();
+}
+
 static void cmd_smp(int argc, char **argv) {
+    if (argc > 1 && argv[1][0] == 't') {
+        smp_start();
+        for (int i = 0; i < 256; i++) cpu_run_counts[i] = 0;
+        for (int i = 0; i < 4; i++) task_create(smp_load_entry);
+        extern volatile u64 tick;
+        u64 t0 = tick;
+        while (tick - t0 < 300) task_yield();
+        ser_puts("smp test load counts:");
+        {
+            u32 ids[16];
+            int n = smp_online_apic_ids(ids, 16);
+            for (int i = 0; i < n; i++) {
+                ser_puts(" cpu");
+                ser_dec(ids[i]);
+                ser_putc('=');
+                ser_dec(cpu_run_counts[ids[i] & 0xFF]);
+            }
+        }
+        ser_putc('\n');
+        return;
+    }
     if (argc > 1 && argv[1][0] == 's') {
         smp_scan();
         smp_info();
