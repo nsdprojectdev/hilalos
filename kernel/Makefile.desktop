@@ -34,6 +34,17 @@ $(BUILD)/%.o: %.S $(wildcard ../include/*.h) | $(BUILD)
 
 $(BUILD)/panic.o: CFLAGS += -Wno-unused-variable -Wno-unused-function
 
+$(BUILD)/stage1_blob.o: ../boot/stage1.asm | $(BUILD)
+	nasm -f bin $< -o $(BUILD)/stage1.bin
+	cd $(BUILD) && x86_64-linux-gnu-ld -r -b binary -o stage1_blob.o stage1.bin
+	rm -f $(BUILD)/stage1.bin
+
+$(BUILD)/stage2_blob.o: ../boot/stage2.asm | $(BUILD)
+	nasm -f bin $< -o $(BUILD)/stage2.bin
+	cd $(BUILD) && x86_64-linux-gnu-ld -r -b binary -o stage2_blob.o stage2.bin
+	rm -f $(BUILD)/stage2.bin
+
+
 $(BUILD)/kernel.bin $(BUILD)/kernel.elf: $(BUILT_OBJS) link.ld link_elf.ld
 	$(LD) -T link.ld -nostdlib $(BUILT_OBJS) -o $(BUILD)/kernel.bin
 	x86_64-linux-gnu-ld -T link_elf.ld -nostdlib $(BUILT_OBJS) -o $(BUILD)/kernel.elf 2>/dev/null

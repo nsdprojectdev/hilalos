@@ -6,3 +6,10 @@ build/*
 __pycache__/
 sdk/test/*.elf
 sdk/test/*.bin
+# Internal/personal notes (kept outside the repo)
+SEZON.md
+PLAN.md
+*_DURUM_VE_PLAN.md
+*_ilerleme.md
+sync_to_laptop.sh
+test_on_laptop.sh
