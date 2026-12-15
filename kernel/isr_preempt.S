@@ -3,6 +3,7 @@
 
 .extern current
 .extern task_current
+.extern task_rsp_on_stack
 .extern tick
 .extern irq_eoi
 .extern task_sched
@@ -73,6 +74,69 @@ task_yield_asm:
 
     call task_current
     movq (%rax), %rsp         # RSP = new current->rsp
+    jmp .restore
+
+# AP LAPIC-timer preempt entry.  Same frame dance as
+# isr_timer_preempt but: no global tick increment (BSP PIT owns
+# time), LAPIC EOI instead of PIC irq_eoi, and no trace blocks.
+# Falls into the shared .restore path.
+.global isr_ap_timer_preempt
+isr_ap_timer_preempt:
+    subq $40, %rsp
+    pushq $0
+
+    pushq %r15
+    pushq %r14
+    pushq %r13
+    pushq %r12
+    pushq %r11
+    pushq %r10
+    pushq %r9
+    pushq %r8
+    pushq %rdi
+    pushq %rsi
+    pushq %rbp
+    pushq %rbx
+    pushq %rdx
+    pushq %rcx
+    pushq %rax
+
+    movq 168(%rsp), %r10
+    movq %r10, 128(%rsp)       # iretq frame: RIP
+    movq 176(%rsp), %r10
+    movq %r10, 136(%rsp)       # iretq frame: CS
+    movq 184(%rsp), %r10
+    movq %r10, 144(%rsp)       # iretq frame: RFLAGS
+    movq 192(%rsp), %r10       # interrupted RSP
+    movq %r10, 152(%rsp)       # iretq frame: RSP field
+    movq 200(%rsp), %r10       # interrupted SS
+    movq %r10, 160(%rsp)       # iretq frame: SS field
+
+    movabs $0xFEE000B0, %rax   # LAPIC EOI
+    movl $0, (%rax)
+
+    movabs $0xFEE00020, %rdx   # gate on this CPU's preempt slot
+    movl (%rdx), %edx
+    shrl $24, %edx
+    leaq preempt_disabled(%rip), %rax
+    cmpl $0, (%rax,%rdx,4)
+    jne .restore
+
+    call task_current
+    test %rax, %rax
+    jz .restore
+    movq %rax, %rdi
+    movq 152(%rsp), %rsi       # interrupted RSP field
+    call task_rsp_on_stack     # claimed-but-not-resumed guard
+    test %rax, %rax
+    jz .restore
+    call task_current
+    movq %rsp, (%rax)          # current->rsp = rsp
+    call task_sched
+    call task_current
+    movq (%rax), %rsp
+    testq %rsp, %rsp
+    jz .restore_bad
     jmp .restore
 
 .global isr_timer_preempt

@@ -70,6 +70,7 @@ task_t *task_current(void) {
 
 static void task_set_current(task_t *t) {
     int me = task_this_cpu();
+    t->cpu = (u64)me;        /* record homing (migration on steal) */
     cpu_current[me] = t;
     if (me == task_bsp_id()) current = t;
 }
@@ -122,12 +123,25 @@ static int task_is_running_locked(task_t *t) {
     return 0;
 }
 
-static task_t *task_pick_locked(int cpu, task_t *exclude) {
+static int task_runnable_here_locked(task_t *t) {
+    return t->state == TASK_RUNNABLE && t->rsp && !task_is_running_locked(t);
+}
+
+/* Pick a dispatchable task for `cpu`: homed tasks first; with
+ * allow_steal, any runnable not-running task (the caller then
+ * records the migration via task_set_current). */
+static task_t *task_pick_locked(int cpu, task_t *exclude, int allow_steal) {
     if (!ready_head) return NULL;
     task_t *t = ready_head;
     do {
-        if (t != exclude && t->state == TASK_RUNNABLE && t->rsp &&
-            (int)t->cpu == cpu && !task_is_running_locked(t))
+        if (t != exclude && (int)t->cpu == cpu && task_runnable_here_locked(t))
+            return t;
+        t = t->next;
+    } while (t != ready_head);
+    if (!allow_steal) return NULL;
+    t = ready_head;
+    do {
+        if (t != exclude && task_runnable_here_locked(t))
             return t;
         t = t->next;
     } while (t != ready_head);
@@ -182,6 +196,9 @@ static void task_sched_locked(void) {
         t = t->next;
         tries++;
     }
+    /* nothing homed runnable: steal the first runnable task */
+    t = task_pick_locked(me, cur, 0);
+    if (t) task_set_current(t);
 }
 
 void task_sched(void) {
@@ -241,12 +258,18 @@ static void task_exit(void) {
     for (;;) {
         task_t *t = NULL;
         sched_lock();
-        t = task_pick_locked(mycpu, me);
+        t = task_pick_locked(mycpu, me, 0);
         if (t) task_set_current(t);
         sched_unlock();
         if (t) task_switch_to(t);
-        if (mycpu != task_bsp_id())
+        if (mycpu != task_bsp_id()) {
+            /* claim cleared before re-entering the idle loop so a
+             * timer interrupt there finds no current task */
+            sched_lock();
+            cpu_current[mycpu & 0xFF] = NULL;
+            sched_unlock();
             task_ap_return_asm(ap_saved_rsp[mycpu & 0xFF]);
+        }
         /* BSP with no successor: keep scanning (tasks may wake
          * via interrupts); back off briefly between attempts. */
         u64 t0 = tick;
@@ -502,10 +525,18 @@ u64 task_msg_count(u64 pid) {
  * AP dispatch (called from smp.c ap_entry64 loop).
  * ------------------------------------------------------------ */
 
+/* True iff `rsp` lies inside t's kernel stack.  The AP timer
+ * handler uses this to avoid saving the idle-loop rsp into a
+ * claimed-but-not-yet-resumed task's rsp field. */
+int task_rsp_on_stack(task_t *t, u64 rsp) {
+    if (!t || !t->stack_addr) return 0;
+    return rsp >= t->stack_addr && rsp <= t->stack_addr + STACK_SIZE;
+}
+
 /* Pick and claim the next task homed on this AP (or NULL). */
 task_t *task_pick_for_cpu(int cpu) {
     SCHED_ENTER_SAVE;
-    task_t *t = task_pick_locked(cpu, NULL);
+    task_t *t = task_pick_locked(cpu, NULL, 0);
     if (t) task_set_current(t);
     SCHED_LEAVE_RESTORE;
     return t;

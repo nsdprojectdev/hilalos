@@ -10,6 +10,10 @@
 #define AP_TRAMP_BASE  LOWMEM_SMP_TRAMPOLINE_ADDR
 #define AP_TRAMP_VEC   LOWMEM_SMP_TRAMPOLINE_VEC
 #define SMP_IPI_VEC    0x40
+#define AP_TIMER_VEC   0xE1
+
+extern void isr_ap_timer_preempt(void);
+static u32 ap_timer_count;   /* LAPIC initial count for ~10 ms, 0 = off */
 
 /* C globals read by ap_tramp.S after the mode switches.  The BSP sets
  * them before each SIPI and waits for the AP to come online. */
@@ -119,6 +123,8 @@ void ap_entry64(u64 cpu) {
     if (idx >= 0) { ap_stage[idx] = 4; ap_seen_id[idx] = id; }
     for (int i = 0; i < cpu_count; i++)
         if (i == idx || cpu_apic_ids[i] == id) online[i] = 1;
+    if (ap_timer_count)
+        apic_timer_start(AP_TIMER_VEC, ap_timer_count);
     /* Stage 2: run homed tasks on this AP.  Dispatch picks under
      * the scheduler spinlock; idle polls back off by 2 ticks so
      * the AP does not hammer the lock against the BSP. */
@@ -141,6 +147,12 @@ int smp_start(void) {
     /* Vector 0x40 for IPIs, 0xFF for LAPIC spurious interrupts. */
     idt_set(SMP_IPI_VEC, (u64)smp_ipi_isr, 0xE, 0);
     idt_set(0xFF, (u64)smp_spurious_isr, 0xE, 0);
+    idt_set(AP_TIMER_VEC, (u64)isr_ap_timer_preempt, 0xE, 0);
+    /* Calibrate the LAPIC timer once on the BSP (before SIPIs so
+     * APs read a stable count); failure just leaves APs
+     * cooperative-only. */
+    ap_timer_count = 0;
+    apic_timer_calibrate(&ap_timer_count);
 
     u32 bsp = apic_local_id();
     for (int i = 0; i < SMP_MAX_CPUS; i++) {

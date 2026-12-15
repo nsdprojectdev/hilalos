@@ -801,6 +801,16 @@ static void cmd_pkg(int argc, char **argv) {
     ser_puts("usage: pkg [list|store|install <file.hlp>|remove <name>]\n");
 }
 
+static volatile u64 pid_run_counts[256];
+
+/* Never-yielding spinner for the AP preempt test (leaks by
+ * design; diagnostic only — power off to reclaim). */
+static void smp_spin_entry(void) {
+    u64 pid = task_get_pid() & 0xFF;
+    for (;;)
+        pid_run_counts[pid]++;
+}
+
 /* SMP dispatch self-test: busy tasks homed across online CPUs;
  * each increment lands in cpu_run_counts[own cpu]. */
 static void smp_load_entry(void) {
@@ -810,6 +820,38 @@ static void smp_load_entry(void) {
 }
 
 static void cmd_smp(int argc, char **argv) {
+    if (argc > 1 && argv[1][0] == 'p' && argv[1][1] == 'r') {
+        /* AP-preempt proof: 8 never-yielding spinners; with more
+         * spinners than APs some CPU must timeshare two of them.
+         * Every pid count must advance (else its CPU never
+         * preempted).  Tasks leak by design (diagnostic). */
+        smp_start();
+        for (int i = 0; i < 256; i++) pid_run_counts[i] = 0;
+        ser_puts("smp preempt test: 8 spinners (leak; poweroff to reclaim)\n");
+        for (int i = 0; i < 8; i++) {
+            task_t *t = task_create(smp_spin_entry);
+            ser_puts("  pid ");
+            ser_dec(t ? t->pid : 0);
+            ser_puts(" cpu ");
+            ser_dec(t ? t->cpu : 9999);
+            ser_putc('\n');
+        }
+        {
+            extern volatile u64 tick;
+            u64 t0 = tick;
+            while (tick - t0 < 300) task_yield();
+        }
+        for (int pid = 0; pid < 256; pid++) {
+            if (pid_run_counts[pid]) {
+                ser_puts("  pid ");
+                ser_dec((u64)pid);
+                ser_puts(" count ");
+                ser_dec(pid_run_counts[pid]);
+                ser_putc('\n');
+            }
+        }
+        return;
+    }
     if (argc > 1 && argv[1][0] == 't') {
         smp_start();
         for (int i = 0; i < 256; i++) cpu_run_counts[i] = 0;

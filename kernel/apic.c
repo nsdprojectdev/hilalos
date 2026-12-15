@@ -12,6 +12,9 @@
 #define LAPIC_ICR_LO    0x300
 #define LAPIC_ICR_HI    0x310
 #define LAPIC_TIMER_OFF 0x320
+#define LAPIC_TIMER_INIT_OFF  0x380
+#define LAPIC_TIMER_CURR_OFF  0x390
+#define LAPIC_DIVIDE_OFF 0x3E0
 #define LAPIC_THERM_OFF 0x330
 #define LAPIC_PERF_OFF  0x340
 #define LAPIC_LINT0_OFF 0x350
@@ -107,6 +110,42 @@ u32 apic_local_id(void) {
 
 void apic_eoi(void) {
     lapic_write(LAPIC_EOI_OFF, 0);
+}
+
+extern volatile u64 tick;
+
+/* Calibrate the LAPIC timer (divide-by-16) over 100 ms of PIT
+ * ticks.  On success *per_10ms holds the initial count for a
+ * ~10 ms periodic interrupt at that divider.  BSP only. */
+int apic_timer_calibrate(u32 *per_10ms) {
+    u64 t0, elapsed;
+    u32 remaining, counts;
+    if (!apic_ok || !per_10ms) return -1;
+    lapic_write(LAPIC_DIVIDE_OFF, 0x3);                 /* divide by 16 */
+    lapic_write(LAPIC_TIMER_OFF, 0x10000u | 0xE1);      /* masked periodic */
+    lapic_write(LAPIC_TIMER_INIT_OFF, 0xFFFFFFFFu);
+    t0 = tick;
+    while (tick - t0 < 10)
+        __asm__ volatile("pause" ::: "memory");
+    remaining = lapic_read(LAPIC_TIMER_CURR_OFF);
+    lapic_write(LAPIC_TIMER_OFF, 0x10000u);             /* stop */
+    counts = 0xFFFFFFFFu - remaining;
+    if (counts == 0 || counts > 0xF0000000u) return -1;
+    *per_10ms = counts / 10;
+    if (*per_10ms == 0) return -1;
+    /* sanity: a 10 ms period must be at least a few thousand counts */
+    if (*per_10ms < 1000) return -1;
+    (void)elapsed;
+    return 0;
+}
+
+/* Start this CPU's LAPIC timer: periodic, divide-by-16 to match
+ * calibration, unmasked at `vector`. */
+void apic_timer_start(u32 vector, u32 initial_count) {
+    lapic_write(LAPIC_DIVIDE_OFF, 0x3);
+    lapic_write(LAPIC_TIMER_OFF, 0x10000u | (1u << 17) | vector);
+    lapic_write(LAPIC_TIMER_INIT_OFF, initial_count);
+    lapic_write(LAPIC_TIMER_OFF, (1u << 17) | vector);
 }
 
 void apic_local_enable(void) {

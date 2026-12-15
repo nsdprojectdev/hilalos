@@ -26,6 +26,7 @@ void task_preempt_restore(int prev);
 int task_preempt_disabled(void);
 task_t *task_pick_for_cpu(int cpu);
 void task_ap_resume(task_t *t);
+int task_rsp_on_stack(task_t *t, u64 rsp);
 void task_sched(void);
 void task_init(void);
 void task_go(void (*entry)(void));

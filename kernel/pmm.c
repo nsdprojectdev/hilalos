@@ -128,7 +128,21 @@ void pmm_init(bit_table *bit) {
     }
 }
 
-u64 pmm_alloc(void) {
+/* Global PMM spinlock: bitmap test+set must be atomic across
+ * CPUs or two tasks can be handed the same page (observed as
+ * vanishing tasks once APs started allocating).  Lock order:
+ * sched_lock > slab_lock > pmm_lock (never inverted). */
+static volatile int pmm_spin;
+static inline void pmm_lock(void) {
+    while (__atomic_exchange_n((int*)&pmm_spin, 1, __ATOMIC_ACQUIRE)) {
+        __asm__ volatile("pause" ::: "memory");
+    }
+}
+static inline void pmm_unlock(void) {
+    __atomic_store_n((int*)&pmm_spin, 0, __ATOMIC_RELEASE);
+}
+
+static u64 pmm_alloc_locked(void) {
     for (u64 p = 0; p < pmm_total_pages; p++) {
         if (!bitmap_test(p)) {
             bitmap_set(p);
@@ -139,7 +153,7 @@ u64 pmm_alloc(void) {
     return 0;
 }
 
-u64 pmm_alloc_n(u64 n) {
+static u64 pmm_alloc_n_locked(u64 n) {
     if (n == 0) return 0;
     u64 run = 0;
     for (u64 p = 0; p < pmm_total_pages; p++) {
@@ -159,7 +173,7 @@ u64 pmm_alloc_n(u64 n) {
     return 0;
 }
 
-void pmm_free(u64 addr) {
+static void pmm_free_locked(u64 addr) {
     u64 page = addr / 4096;
     if (page >= pmm_total_pages) return;
     if (bitmap_test(page)) {
@@ -168,9 +182,35 @@ void pmm_free(u64 addr) {
     }
 }
 
-void pmm_free_n(u64 addr, u64 n) {
+static void pmm_free_n_locked(u64 addr, u64 n) {
     for (u64 i = 0; i < n; i++)
-        pmm_free(addr + i * 4096);
+        pmm_free_locked(addr + i * 4096);
+}
+
+u64 pmm_alloc(void) {
+    pmm_lock();
+    u64 r = pmm_alloc_locked();
+    pmm_unlock();
+    return r;
+}
+
+u64 pmm_alloc_n(u64 n) {
+    pmm_lock();
+    u64 r = pmm_alloc_n_locked(n);
+    pmm_unlock();
+    return r;
+}
+
+void pmm_free(u64 addr) {
+    pmm_lock();
+    pmm_free_locked(addr);
+    pmm_unlock();
+}
+
+void pmm_free_n(u64 addr, u64 n) {
+    pmm_lock();
+    pmm_free_n_locked(addr, n);
+    pmm_unlock();
 }
 
 u64 pmm_free_total(void) {
@@ -178,5 +218,7 @@ u64 pmm_free_total(void) {
 }
 
 void pmm_mark_used(u64 addr, u64 size) {
+    pmm_lock();
     mark_range(addr, addr + size, 1);
+    pmm_unlock();
 }

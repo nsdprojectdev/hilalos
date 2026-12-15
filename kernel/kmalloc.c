@@ -14,6 +14,18 @@ typedef struct kmem_hdr {
 
 static void *free_lists[NUM_CLASSES];
 
+/* Slab spinlock (freelist push/pop must be atomic across CPUs).
+ * Lock order: sched_lock > slab_lock > pmm_lock. */
+static volatile int slab_spin;
+static inline void slab_lock(void) {
+    while (__atomic_exchange_n((int*)&slab_spin, 1, __ATOMIC_ACQUIRE)) {
+        __asm__ volatile("pause" ::: "memory");
+    }
+}
+static inline void slab_unlock(void) {
+    __atomic_store_n((int*)&slab_spin, 0, __ATOMIC_RELEASE);
+}
+
 static int shift_for(u64 size) {
     int s = MIN_SHIFT - 1;
     size--;
@@ -30,7 +42,7 @@ void kmalloc_init(void) {
         free_lists[i] = NULL;
 }
 
-void *kmalloc(u64 size) {
+static void *kmalloc_locked(u64 size) {
     if (size == 0) size = 1;
     u64 total = size + sizeof(hdr_t);
     if (total < 16) total = 16;
@@ -77,7 +89,7 @@ void *krealloc(void *p, u64 size) {
     return new;
 }
 
-void kfree(void *p) {
+static void kfree_locked(void *p) {
     if (!p) return;
     hdr_t *h = (hdr_t*)p - 1;
     if (h->magic != KMAGIC) return;
@@ -89,4 +101,16 @@ void kfree(void *p) {
     void **next = (void**)h;
     *next = free_lists[idx];
     free_lists[idx] = next;
+}
+void *kmalloc(u64 size) {
+    slab_lock();
+    void *r = kmalloc_locked(size);
+    slab_unlock();
+    return r;
+}
+
+void kfree(void *p) {
+    slab_lock();
+    kfree_locked(p);
+    slab_unlock();
 }
