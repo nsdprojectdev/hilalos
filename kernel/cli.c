@@ -2576,9 +2576,7 @@ void cli_run(void) {
          * and mask timer interrupts entirely: HEAL takes ~1s, well
          * within the watchdog window, and the timer restore path has
          * a latent corruption when it lands inside install_boot. */
-        extern int sched_locked;
-        int prev_locked = sched_locked;
-        sched_locked = 1;
+        int prev_locked = task_preempt_disable();
         __asm__ volatile("cli");
         if (install_boot() == 0) ser_puts("HEAL bOK\n");
         else ser_puts("HEAL bFAIL\n");
@@ -2586,7 +2584,7 @@ void cli_run(void) {
         else { ser_puts("HEAL hFAIL\n"); { extern void net_telem(const char *s); net_telem("H0"); } }
         bootcount_reset();
         __asm__ volatile("sti");
-        sched_locked = prev_locked;
+        task_preempt_restore(prev_locked);
         ser_puts("HEAL done\n");
         { extern void net_telem(const char *s); net_telem("C4"); }
     }
@@ -2599,7 +2597,7 @@ void cli_run(void) {
     { extern void bootcount_reset(void); bootcount_reset(); }
     { extern void net_telem(const char *s); net_telem("C5"); }
     { extern void ser_puts(const char *); ser_puts("K9 "); }
-    { extern int sched_locked; sched_locked = 0; }
+    task_preempt_restore(0);
     ensure_homes();
     while (1) {
         ser_puts("hilal> ");

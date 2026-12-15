@@ -13,10 +13,10 @@ all: $(BUILD)/libc.a
 $(BUILD):
 	mkdir -p $@
 
-$(BUILD)/%.o: %.c | $(BUILD)
+$(BUILD)/%.o: %.c $(wildcard ../include/*.h) $(wildcard include/*.h) | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/%.o: %.S | $(BUILD)
+$(BUILD)/%.o: %.S $(wildcard ../include/*.h) $(wildcard include/*.h) | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/libc.a: $(OBJS)

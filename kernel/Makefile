@@ -27,10 +27,10 @@ OBJS = \
 
 BUILT_OBJS = $(addprefix $(BUILD)/, $(OBJS))
 
-$(BUILD)/%.o: %.c | $(BUILD)
+$(BUILD)/%.o: %.c $(wildcard ../include/*.h) | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/%.o: %.S | $(BUILD)
+$(BUILD)/%.o: %.S $(wildcard ../include/*.h) | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/panic.o: CFLAGS += -Wno-unused-variable -Wno-unused-function

@@ -16,7 +16,7 @@ $(BUILD):
 $(LIBC):
 	$(MAKE) -C ../libc
 
-$(BUILD)/%.elf: apps/%.c $(LIBC) link.ld | $(BUILD)
+$(BUILD)/%.elf: apps/%.c $(LIBC) link.ld $(wildcard ../libc/include/*.h) $(wildcard ../include/*.h) | $(BUILD)
 	$(CC) $(CFLAGS) $(LDFLAGS) $< $(LIBC) -o $@
 	@x86_64-linux-gnu-readelf -h $@ | grep -E "Type|Entry"
 

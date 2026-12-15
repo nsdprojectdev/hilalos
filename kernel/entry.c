@@ -403,7 +403,7 @@ __attribute__((section(".text._start"))) void _start(bit_table *bit) {
     service_start("demo");
     service_start("worker");
 
-    { extern int sched_locked; sched_locked = 1; }  /* hold: no task switch until CLI ready */
+    task_preempt_disable();  /* hold: no task switch until CLI ready */
     net_init();
 
     { extern void ckpt(int); ckpt(3); }    { extern void vga_putc(char c); vga_putc('B'); }

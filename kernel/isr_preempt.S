@@ -6,7 +6,7 @@
 .extern tick
 .extern irq_eoi
 .extern task_sched
-.extern sched_locked
+.extern preempt_disabled
 .extern gdt
 .extern text_watch
 .extern text_watch_latch
@@ -64,7 +64,11 @@ task_yield_asm:
     call task_current
     movq %rsp, (%rax)         # current->rsp = RSP
 
-    movq $0, sched_locked(%rip)   # unlock so new task can yield
+    movabs $0xFEE00020, %rdx            # this CPU's LAPIC id -> own slot
+    movl (%rdx), %edx
+    shrl $24, %edx
+    leaq preempt_disabled(%rip), %rax
+    movl $0, (%rax,%rdx,4)              # unlock so new task can yield
     call task_sched           # task switch (may change current)
 
     call task_current
@@ -159,7 +163,11 @@ isr_timer_preempt:
 3:
     call watch_tick
 
-    cmpq $0, sched_locked(%rip)
+    movabs $0xFEE00020, %rdx
+    movl (%rdx), %edx
+    shrl $24, %edx
+    leaq preempt_disabled(%rip), %rax
+    cmpl $0, (%rax,%rdx,4)
     jne .restore
 
     call task_current

@@ -21,6 +21,9 @@ extern task_t *current;         /* BSP mirror of cpu_current[bsp] */
 extern u64 cpu_run_counts[256]; /* diagnostic per-CPU counters */
 int task_this_cpu(void);
 task_t *task_current(void);
+int task_preempt_disable(void);
+void task_preempt_restore(int prev);
+int task_preempt_disabled(void);
 task_t *task_pick_for_cpu(int cpu);
 void task_ap_resume(task_t *t);
 void task_sched(void);

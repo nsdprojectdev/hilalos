@@ -23,10 +23,11 @@ extern volatile u64 tick;
  * for the preempt/yield asm, which now asks task_current()
  * directly so it is correct on every CPU.
  *
- * Locking: sched_lock() is a plain spinlock.  Because timer
- * preemption on the BSP is gated only by the `sched_locked` flag,
- * every process-context lock section also raises sched_locked
- * (save/restore) so the timer cannot nest a second task_sched()
+ * Locking: sched_lock() is a plain spinlock.  Timer preemption
+ * is gated per CPU by preempt_disabled[] (the isr_preempt.S gate
+ * reads this CPU's slot via its LAPIC id), so every process-
+ * context lock section also raises its own CPU's disable count
+ * (save/restore) to stop the timer nesting a second task_sched()
  * onto the same CPU while the spinlock is held (self-deadlock).
  * Lock sections entered from IRQ context (IF=0) need no flag.
  * Internal helpers suffixed _locked assume the spinlock is held
@@ -37,7 +38,7 @@ task_t *current;                 /* BSP mirror of cpu_current[bsp] */
 task_t *ready_head;
 static task_t *ready_tail;
 static u64 next_pid = 1;
-int sched_locked;
+int preempt_disabled[256];   /* per-CPU counts; asm gate reads own slot */
 
 #define TASK_CPU_MAX 256
 static task_t *cpu_current[TASK_CPU_MAX];
@@ -83,25 +84,30 @@ static void sched_unlock(void) {
     __atomic_store_n((int*)&sched_spin, 0, __ATOMIC_RELEASE);
 }
 
-/* Process-context locked sections on the BSP: raise the preempt
- * gate too (the timer IRQ must not nest a second sched while the
- * spinlock is held).  On APs there is no timer preempt to nest,
- * and touching the global flag from an AP would race the BSP's
- * own save/restore (stuck-1 preempt disable) — so only the BSP
- * plays with sched_locked; AP sections just spin briefly. */
-#define SCHED_ENTER_SAVE \
-    int _was_locked = sched_locked; \
-    if (task_this_cpu() == task_bsp_id()) sched_locked = 1; \
-    sched_lock()
-#define SCHED_LEAVE_RESTORE \
-    sched_unlock(); \
-    if (task_this_cpu() == task_bsp_id()) sched_locked = _was_locked
+int task_preempt_disable(void) {
+    int me = task_this_cpu();
+    int prev = preempt_disabled[me];
+    preempt_disabled[me] = prev + 1;
+    return prev;
+}
+
+void task_preempt_restore(int prev) {
+    preempt_disabled[task_this_cpu()] = prev;
+}
+
+int task_preempt_disabled(void) {
+    return preempt_disabled[task_this_cpu()] > 0;
+}
+
+/* Process-context locked sections: raise this CPU's preempt
+ * disable count too (see header comment). */
+#define SCHED_ENTER_SAVE int _was_locked = task_preempt_disable(); sched_lock()
+#define SCHED_LEAVE_RESTORE sched_unlock(); task_preempt_restore(_was_locked)
 
 void task_init(void) {
     current = NULL;
     ready_head = NULL;
     ready_tail = NULL;
-    sched_locked = 0;
 }
 
 /* ------------------------------------------------------------ *
@@ -185,15 +191,15 @@ void task_sched(void) {
 }
 
 void task_yield(void) {
-    if (sched_locked) return;
-    sched_locked = 1;
-    task_yield_asm();
-    sched_locked = 0;
+    if (task_preempt_disabled()) return;
+    int prev = task_preempt_disable();
+    task_yield_asm();            /* asm clears this CPU's slot mid-switch */
+    task_preempt_restore(prev);
 }
 
 void task_preempt(void) {
     task_t *cur = task_current();
-    if (!cur || !ready_head || sched_locked) return;
+    if (!cur || !ready_head || task_preempt_disabled()) return;
     u64 saved_rsp;
     __asm__ volatile("movq %%rsp, %0" : "=r"(saved_rsp));
     cur->rsp = saved_rsp;
@@ -231,7 +237,7 @@ static void task_exit(void) {
     task_t *me = task_current();
     int mycpu = task_this_cpu();
     if (me) me->state = TASK_DEAD;
-    sched_locked = 1;               /* dead task never resumes: hold gate */
+    preempt_disabled[task_this_cpu()] = 1;  /* dead task never resumes: hold gate */
     for (;;) {
         task_t *t = NULL;
         sched_lock();
@@ -347,13 +353,12 @@ void task_go(void (*entry)(void)) {
 }
 
 task_t *task_create(void (*entry)(void)) {
-    int was_locked = sched_locked;
-    sched_locked = 1;
+    int was_locked = task_preempt_disable();
     task_t *t = (task_t*)pmm_alloc();
-    if (!t) { sched_locked = was_locked; return NULL; }
+    if (!t) { task_preempt_restore(was_locked); return NULL; }
 
     u64 sp_addr = pmm_alloc_n(STACK_SIZE / 4096);
-    if (!sp_addr) { pmm_free((u64)t); sched_locked = was_locked; return NULL; }
+    if (!sp_addr) { pmm_free((u64)t); task_preempt_restore(was_locked); return NULL; }
     t->stack_addr = sp_addr;
 
     u64 *sp = (u64*)(sp_addr + STACK_SIZE);
@@ -379,7 +384,7 @@ task_t *task_create(void (*entry)(void)) {
     ready_tail = t;
     sched_unlock();
 
-    sched_locked = was_locked;
+    task_preempt_restore(was_locked);
     return t;
 }
 
