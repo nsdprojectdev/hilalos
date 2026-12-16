@@ -6,7 +6,7 @@ built from scratch with its own kernel, bootloader, shell, file system and
 
 > Core principle: **"Only the code that is needed runs."**
 
-![HilalOS shell](docs/shot_boot.png)
+![HilalOS demo](docs/demo.gif)
 
 ## Features (implemented)
 
@@ -75,8 +75,8 @@ built from scratch with its own kernel, bootloader, shell, file system and
 
 | Variant | Build | Drivers | RAM target |
 |---------|-------|---------|------------|
-| Desktop | `make -f Makefile.desktop` (default) | full (7) | < 256 MB GUI |
-| Embedded | `make -f Makefile.minimal` | ATA PIO + keyboard | < 32 MB CLI |
+| Desktop | `make -C kernel -f Makefile.desktop` | full (7) | < 256 MB GUI |
+| Embedded | `make -C kernel -f Makefile.minimal` | ATA PIO + keyboard | < 32 MB CLI |
 
 Embedded lives in its own repository: [hilalos-embedded](https://github.com/nsdprojectdev/hilalos-embedded)
 

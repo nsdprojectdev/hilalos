@@ -1,0 +1,44 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-x86-64-linux-gnu nasm mtools dosfstools qemu-system-x86 python3
+      - name: Build kernel (plain)
+        run: make -C kernel
+      - name: Build kernel (desktop variant)
+        run: make -C kernel -f Makefile.desktop
+      - name: Build libc and SDK
+        run: |
+          make -C libc
+          make -C sdk
+      - name: Assemble BIOS boot image
+        run: |
+          cp hilalos_bios.img /tmp/test.img
+          truncate -s 600M /tmp/test.img
+          python3 - <<'PY'
+          img='/tmp/test.img'
+          k=open('build/kernel.hbo','rb').read()
+          with open(img,'r+b') as f:
+              f.seek(64*512); f.write(k)
+          print('kernel written', len(k))
+          PY
+      - name: QEMU boot smoke test
+        run: |
+          ( sleep 35; printf 'version\n'; sleep 3; printf 'poweroff\n'; sleep 5 ) | \
+            timeout 90 qemu-system-x86_64 -m 1024 -cpu qemu64 \
+              -drive file=/tmp/test.img,format=raw,if=ide \
+              -serial stdio -monitor none -display none -net none -no-reboot \
+              > boot.log 2>/dev/null || true
+          grep -a -q "hilal>" boot.log
+          grep -a -q "HilalOS v0.1" boot.log
+          echo "boot smoke OK"
